@@ -21,10 +21,30 @@
 
 ```
 index.html                    현재 라이브(v21-16)와 동일한 단일 실행본 (기준 실행본, 직접 수정 금지)
-src/game.js                   M2 코어 게임 로직 (index.html에서 분리한 원본, ESM)
+src/game.js                   코어 게임 로직 (ESM, Node 유닛 테스트에서 직접 import)
+src/app_main.js               렌더러·입력·HUD (index.html 내장 app_main 부분)
+src/styles.css                스타일
+src/template.html             단일 HTML 껍데기 ({{STYLES}} · {{BUNDLE}} 자리표시자)
+assets/*.glb                  GLB 에셋 18개 (index.html 내장 base64에서 추출, glTF 바이너리)
+vendor/                       three.js r181 (three.core.js · three.module.js · GLTFLoader · BufferGeometryUtils)
+scripts/build.mjs             단일 HTML 빌드 스크립트 (외부 패키지 0, Node 내장 모듈만)
+tests/core.test.mjs           코어 로직 유닛 테스트 (node --test)
+package.json                  type: module · build / test / check 스크립트
+dist/index.html               빌드 산출물 (gitignore, npm run build 로 생성)
 AGENTS.md                     AI Coder가 PR 작업 시 지킬 규칙
 .github/workflows/ci.yml      경량 CI (문법 검사 + index.html 존재 확인)
 ```
+
+## 빌드 · 테스트
+
+```bash
+npm run check   # node --check src/game.js && node --check scripts/build.mjs
+npm test        # node --test tests/core.test.mjs (외부 의존성 없음)
+npm run build   # assets/*.glb + vendor + src → dist/index.html 단일 파일
+```
+
+- `dist/index.html` 은 `index.html`(기준 실행본)과 동일한 self-contained 단일 파일로, 브라우저 동작이 기준 실행본과 같습니다.
+- `index.html` 은 기준 실행본이라 직접 고치지 않고, `src/` 와 테스트를 고친 뒤 `npm run build` 로 `dist/index.html` 을 만들어 확인합니다.
 
 ## AI Coder 운영 흐름
 

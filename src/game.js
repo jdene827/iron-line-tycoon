@@ -291,6 +291,49 @@ export function placeTrack(st, x, z, piece, rot){
   return { ok:true, cost: cur ? 0 : COST.track };
 }
 
+/* ---------- 1칸 폭 U턴 / 배치 트랜잭션 가드 (v21) ---------- */
+/* 두 선로 칸이 서로 마주 보고 있고 남은 포트까지 같은 방향이면 1칸 폭 U턴이다.
+   새로 생기는 U턴만 설치를 막고, 저장본에 이미 있는 주행은 그대로 허용한다 (AGENTS.md 철길 규칙). */
+export function tightUTurnCells(st){
+  const out = new Set();
+  for (const k of Object.keys(st.cells)){
+    const c = st.cells[k];
+    if (!c || c.kind !== 'track') continue;
+    const ps = piecePorts(c.piece, c.rot) || [];
+    if (ps.length !== 2) continue;
+    const [x, z] = k.split(',').map(Number);
+    for (const p of ps){
+      const nx = x + STEP[p][0], nz = z + STEP[p][1];
+      const n = cellAt(st, nx, nz);
+      if (!n || n.kind !== 'track') continue;
+      const np = piecePorts(n.piece, n.rot) || [];
+      if (np.length !== 2 || np.indexOf(OPP[p]) < 0) continue;
+      const o1 = ps.find((q) => q !== p), o2 = np.find((q) => q !== OPP[p]);
+      if (o1 && o2 && o1 === o2){
+        out.add(k);
+        out.add(nx + ',' + nz);
+      }
+    }
+  }
+  return [...out];
+}
+
+/* 배치(탭·드래그) 전 상태 스냅샷. 거부되면 셀과 자금을 이 시점 그대로 복원한다. */
+export function snapshotTrackGuard(st){
+  return { cells: JSON.stringify(st.cells), money: st.money, uturns: new Set(tightUTurnCells(st)) };
+}
+
+/* 스냅샷 이후 새로 생긴 1칸 폭 U턴이 있는지 */
+export function hasNewTightUTurn(st, guard){
+  return tightUTurnCells(st).some((k) => !guard.uturns.has(k));
+}
+
+/* 거부된 배치를 시작 시점으로 되돌린다 (셀 + 자금) */
+export function restoreTrackGuard(st, guard){
+  st.cells = JSON.parse(guard.cells);
+  st.money = guard.money;
+}
+
 /* 선로 칸을 지운다. 정류장이 얹혀 있으면 정류장도 함께 정리하고 환불한다. */
 export function removeAt(st, x, z){
   const cur = cellAt(st, x, z);

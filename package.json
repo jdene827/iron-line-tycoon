@@ -1,0 +1,12 @@
+{
+  "name": "iron-line-tycoon",
+  "version": "21.16.0",
+  "private": true,
+  "type": "module",
+  "description": "IRON LINE TYCOON — Three.js 로우폴리 철길 타이쿤 (단일 HTML 빌드)",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "node --test tests/core.test.mjs",
+    "check": "node --check src/game.js && node --check scripts/build.mjs"
+  }
+}
