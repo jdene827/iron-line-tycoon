@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+<title>IRON LINE TYCOON · M2</title>
+<style>
+{{STYLES}}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+
+<div id="hud">
+  <div class="item"><span class="k">자금</span><span id="money">2,000</span></div>
+  <div class="item"><span class="k">일자</span><span class="v" id="day">1</span></div>
+  <div class="item"><span class="k">기관차</span><span class="v" id="locos">0</span></div>
+  <div class="grow"></div>
+  <button id="btnFollow">추적</button>
+  <button id="btnReset" class="dev">새 게임</button>
+  <button id="btnSave" class="dev hide-narrow">저장</button>
+  <button id="btnExport" class="dev hide-narrow">내보내기</button>
+</div>
+
+<div id="toolbar">
+  <span class="tl" id="tl-stop">정류장</span>
+  <button data-kind="station">역<span class="c">150</span></button>
+  <button data-kind="mine">탄광<span class="c">120</span></button>
+  <button data-kind="refinery">제철소<span class="c">200</span></button>
+  <button data-kind="city">도시<span class="c">180</span></button>
+  <span class="tl" id="tl-route">노선</span>
+  <button data-rtype="freight">화물</button>
+  <button data-rtype="passenger">여객</button>
+  <span id="rdraft">0곳</span>
+  <button id="rdone">노선 완성</button>
+</div>
+<div id="dock">
+  <button data-tool="view" class="on">보기<span class="cost">이동</span></button>
+  <button data-tool="track">선로<span class="cost">10냥</span></button>
+  <button data-tool="stop">정류장<span class="cost">120냥~</span></button>
+  <button data-tool="route">노선<span class="cost">무료</span></button>
+  <button data-tool="train">기차<span class="cost">200냥</span></button>
+  <button data-tool="remove">철거<span class="cost">환불</span></button>
+</div>
+
+<div id="toast"></div>
+<input id="file" type="file" accept=".json" style="display:none" />
+
+<script>
+/*! IRON LINE TYCOON M1 - three.js (r181) 포함
+The MIT License
+
+Copyright (c) 2010-2025 three.js authors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+*/
+
+(() => {
+{{BUNDLE}}
+})();
+/**
+ * @license
+ * Copyright 2010-2025 Three.js Authors
+ * SPDX-License-Identifier: MIT
+ */
+
+</script>
+</body>
+</html>
