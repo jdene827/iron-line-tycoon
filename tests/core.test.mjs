@@ -17,6 +17,7 @@ import {
   placeTrack, placeStop,
   tightUTurnCells, snapshotTrackGuard, hasNewTightUTurn, restoreTrackGuard,
   createRoute, dispatchTrain, routeLoopPath, tick, trainWorld,
+  railTangent, trainHeading, approachAngle, wrapAngle, YAW_SMOOTH, SPEED, trailAdd, trailSample,
 } from '../src/game.js';
 
 /* pieceForPorts(a,b) 로 조각을 골라 깐다 (앱의 choosePiece 와 같은 규칙) */
@@ -279,4 +280,185 @@ test('0) GRID 상수와 기본 상태가 기대값이다', () => {
   assert.equal(st.money, 2000);
   assert.deepEqual(st.cells, {});
   assert.equal(key(3, 4), '3,4');
+});
+
+/* ================================================================ Issue #4
+ * 코너 회전 시 기차(기관차 + 화차) 각도 튐(각기) 회귀 테스트.
+ * src/app_main.js 의 placeTrainBodies() 와 같은 계산을 그대로 재현한다:
+ *   기관차 목표 = trainHeading() (레일 접선), 화차 위치 = 자취 0.78칸 뒤, 화차 방향 = 화차→기관차.
+ *   두 융곽 모두 approachAngle() 로 최단 차이 · 프레임 독립 보간 · 최대 각속도 제한을 거친다.
+ */
+const GAP_W = 0.78;
+const LOCO_OFF = Math.PI / 2 + Math.PI;
+const cellWorldT = (x, z) => ({ x: x - GRID / 2 + 0.5, z: z - GRID / 2 + 0.5 });
+
+function buildLoop90() {
+  const st = newState(); st.money = 99999;
+  put(st, 0, 0, 'E', 'S'); put(st, 1, 0, 'E', 'W'); put(st, 2, 0, 'E', 'W'); put(st, 3, 0, 'W', 'S');
+  put(st, 3, 1, 'N', 'S'); put(st, 3, 2, 'N', 'W'); put(st, 2, 2, 'E', 'W'); put(st, 1, 2, 'E', 'W');
+  put(st, 0, 2, 'E', 'N'); put(st, 0, 1, 'N', 'S');
+  const a = placeStop(st, 1, 2, 'station');
+  const b = placeStop(st, 3, 1, 'city');
+  assert.ok(a.ok && b.ok, '정류장 설치');
+  const r = createRoute(st, 'passenger', [a.id, b.id]);
+  assert.ok(r.ok);
+  assert.ok(dispatchTrain(st, r.id).ok);
+  return st;
+}
+
+function buildLoop45() {
+  const st = newState(); st.money = 99999;
+  /* 참모서리 8각 순환로: 90° 코너 4개 + 45° 코너 8개 + 직선 2개 */
+  const seq = [[3, 1], [4, 1], [5, 1], [6, 2], [6, 3], [5, 4], [5, 5], [4, 5], [3, 5], [2, 5], [1, 4], [1, 3], [2, 2], [2, 1]];
+  const dirs = [[1, 0], [1, 0], [1, 1], [0, 1], [-1, 1], [0, 1], [-1, 0], [-1, 0], [-1, 0], [-1, -1], [0, -1], [1, -1], [0, -1], [1, 0]];
+  const stepToPort = (dx, dz) => ({ '1,0': 'E', '-1,0': 'W', '0,-1': 'N', '0,1': 'S', '1,-1': 'NE', '-1,-1': 'NW', '1,1': 'SE', '-1,1': 'SW' })[dx + ',' + dz];
+  for (let i = 0; i < seq.length; i++) {
+    const [x, z] = seq[i];
+    const din = dirs[(i + seq.length - 1) % seq.length];
+    const dout = dirs[i];
+    put(st, x, z, stepToPort(-din[0], -din[1]), stepToPort(dout[0], dout[1]));
+  }
+  const kinds = Object.entries(st.cells).map(([, c]) => c.piece);
+  assert.ok(kinds.filter((p) => p === 'curve45' || p === 'curve45m').length >= 4, '45° 곡선 조각이 포함되어야 한다');
+  assert.ok(kinds.includes('curve90'), '90° 곡선 조각이 포함되어야 한다');
+  const a = placeStop(st, 4, 1, 'station');
+  const b = placeStop(st, 4, 5, 'city');
+  assert.ok(a.ok && b.ok, '정류장 설치');
+  const r = createRoute(st, 'passenger', [a.id, b.id]);
+  assert.ok(r.ok);
+  assert.ok(dispatchTrain(st, r.id).ok);
+  return st;
+}
+
+function buildDeadEnd() {
+  const st = newState(); st.money = 99999;
+  for (let x = 1; x <= 6; x++) placeTrack(st, x, 1, 'straight', 0);
+  const a = placeStop(st, 1, 1, 'station');
+  const b = placeStop(st, 6, 1, 'city');
+  assert.ok(a.ok && b.ok);
+  const r = createRoute(st, 'passenger', [a.id, b.id]);
+  assert.ok(r.ok);
+  assert.ok(dispatchTrain(st, r.id).ok);
+  return st;
+}
+
+/* src/app_main.js placeTrainBodies() 재현 — 프레임마다 기관차·화차 자세를 갱신하고 최대 변화량을 모은다 */
+function simulateBodies(st, seconds, dt = 1 / 60) {
+  const trail = new Map(), lastLoco = new Map(), lastWagon = new Map();
+  const bodies = new Map();
+  function place(frameDt) {
+    for (const tr of st.trains) {
+      const w = trainWorld(st, tr);
+      const wantLoco = trainHeading(st, tr) + LOCO_OFF;
+      let ly = lastLoco.get(tr.id);
+      ly = ly === undefined ? wantLoco : approachAngle(ly, wantLoco, frameDt, YAW_SMOOTH.loco.k, YAW_SMOOTH.loco.maxRate);
+      lastLoco.set(tr.id, ly);
+      let t = trail.get(tr.id);
+      if (!t) { t = []; trail.set(tr.id, t); }
+      trailAdd(t, w.x, w.z);
+      const th = trainHeading(st, tr);
+      const fb = { x: w.x - Math.sin(th) * GAP_W, z: w.z - Math.cos(th) * GAP_W, ang: th };
+      const wp = trailSample(t, GAP_W, fb);
+      let ang = Math.atan2(w.x - wp.x, w.z - wp.z);
+      if (!isFinite(ang) || Math.hypot(w.x - wp.x, w.z - wp.z) < 1e-6) ang = isFinite(wp.ang) ? wp.ang : th;
+      const wantWagon = ang + Math.PI / 2;
+      let wy = lastWagon.get(tr.id);
+      wy = wy === undefined ? wantWagon : approachAngle(wy, wantWagon, frameDt, YAW_SMOOTH.wagon.k, YAW_SMOOTH.wagon.maxRate);
+      lastWagon.set(tr.id, wy);
+      bodies.set(tr.id, { loco: ly, wagon: wy, x: w.x, z: w.z, wx: wp.x, wz: wp.z });
+    }
+  }
+  place(dt); // 투입 직후 rebuild
+  const prev = new Map();
+  const stat = { maxLoco: 0, maxWagon: 0, maxStep: 0, maxWstep: 0, locoMin: Infinity, locoMax: -Infinity, wagonMin: Infinity, wagonMax: -Infinity, frames: 0 };
+  for (let i = 0; i < Math.round(seconds / dt); i++) {
+    tick(st, dt);
+    /* tick 이벤트가 나면 rebuild, 아니면 loop — 앱은 둘 다 같은 보간을 프레임당 한 번 적용한다 */
+    place(dt);
+    const tr = st.trains[0];
+    const b = bodies.get(tr.id);
+    const p = prev.get(tr.id);
+    assert.ok(b, '기차 몸체가 유지되어야 한다');
+    if (p) {
+      stat.maxLoco = Math.max(stat.maxLoco, Math.abs(wrapAngle(b.loco - p.loco)));
+      stat.maxWagon = Math.max(stat.maxWagon, Math.abs(wrapAngle(b.wagon - p.wagon)));
+      stat.maxStep = Math.max(stat.maxStep, Math.hypot(b.x - p.x, b.z - p.z));
+      stat.maxWstep = Math.max(stat.maxWstep, Math.hypot(b.wx - p.wx, b.wz - p.wz));
+    }
+    stat.locoMin = Math.min(stat.locoMin, b.loco); stat.locoMax = Math.max(stat.locoMax, b.loco);
+    stat.wagonMin = Math.min(stat.wagonMin, b.wagon); stat.wagonMax = Math.max(stat.wagonMax, b.wagon);
+    prev.set(tr.id, { ...b });
+    stat.frames++;
+  }
+  return stat;
+}
+
+function assertSmoothMotion(st, seconds, label, dt = 1 / 60) {
+  const s = simulateBodies(st, seconds, dt);
+  const limLoco = YAW_SMOOTH.loco.maxRate * dt + 1e-6;     // rad/프레임
+  const limWagon = YAW_SMOOTH.wagon.maxRate * dt + 1e-6;
+  assert.ok(s.frames > 100, `${label}: 프레임 수`);
+  assert.ok(s.maxLoco <= limLoco, `${label}: 기관차 프레임당 회전 ${(s.maxLoco * 180 / Math.PI).toFixed(2)}° > 상한 ${(limLoco * 180 / Math.PI).toFixed(2)}°`);
+  assert.ok(s.maxWagon <= limWagon, `${label}: 화차 프레임당 회전 ${(s.maxWagon * 180 / Math.PI).toFixed(2)}° > 상한 ${(limWagon * 180 / Math.PI).toFixed(2)}°`);
+  assert.ok(s.maxLoco > 0.01 && s.maxWagon > 0.01, `${label}: 회전이 실제로 일어나야 한다`);
+  /* 위치 연속성 — 한 프레임에 기차 속도(SPEED×dt)를 넘는 도약이 없어야 한다 */
+  assert.ok(s.maxStep <= SPEED * dt * 1.05 + 1e-6, `${label}: 기관차 위치 도약 ${s.maxStep.toFixed(4)}`);
+  assert.ok(s.maxWstep <= SPEED * dt * 1.6 + 1e-6, `${label}: 화차 위치 도약 ${s.maxWstep.toFixed(4)}`);
+  return s;
+}
+
+test('6) 90° 코너 순환로 — 기관차·화차 회전이 스냅 없이 프레임당 상한 이하로만 변한다', () => {
+  const st = buildLoop90();
+  const s = assertSmoothMotion(st, 14, '90° 순환로');
+  /* 한 바퀴 이상 돌며 360° 이상 부드럽게 회전했는지 */
+  assert.ok(s.locoMax - s.locoMin >= Math.PI * 2, `기관차 누적 회전 ${(s.locoMax - s.locoMin).toFixed(2)} rad`);
+  assert.ok(s.wagonMax - s.wagonMin >= Math.PI * 1.8, `화차 누적 회전 ${(s.wagonMax - s.wagonMin).toFixed(2)} rad`);
+});
+
+test('7) 45° 혼합 순환로 — 45°/90° 코너 모두에서 회전·위치가 매끄럽다', () => {
+  const st = buildLoop45();
+  const s = assertSmoothMotion(st, 16, '45° 혼합 순환로');
+  assert.ok(s.locoMax - s.locoMin >= Math.PI * 2, `기관차 누적 회전 ${(s.locoMax - s.locoMin).toFixed(2)} rad`);
+  assert.ok(s.wagonMax - s.wagonMin >= Math.PI * 1.8, `화차 누적 회전 ${(s.wagonMax - s.wagonMin).toFixed(2)} rad`);
+});
+
+test('8) 막다른 역 왕복 — 회차(180°)에도 스냅·화차 순간이동이 없다', () => {
+  const st = buildDeadEnd();
+  const s = assertSmoothMotion(st, 20, '막다른 역 왕복');
+  /* 회차로 방향이 실제로 180° 뒤집혀야 한다 */
+  assert.ok(s.locoMax - s.locoMin >= Math.PI * 0.95, `기관차 회차 회전 ${(s.locoMax - s.locoMin).toFixed(2)} rad`);
+  assert.ok(s.wagonMax - s.wagonMin >= Math.PI * 0.95, `화차 회차 회전 ${(s.wagonMax - s.wagonMin).toFixed(2)} rad`);
+});
+
+test('9) 레일 접선·각도 보간 기본 성질', () => {
+  /* 직선은 어디서나 같은 진행 방향 (W→E = atan2(1,0) = +90°) */
+  for (const t of [0, 0.5, 1]) assert.ok(Math.abs(wrapAngle(railTangent('W', 'E', t) - Math.PI / 2)) < 1e-9);
+  /* 90° 원호: 들어온 접선(E)에서 나가는 접선(N)으로 단조 증가 */
+  let prev = railTangent('W', 'N', 0);
+  for (let i = 1; i <= 20; i++) {
+    const cur = railTangent('W', 'N', i / 20);
+    const d = wrapAngle(cur - prev);
+    assert.ok(d >= -1e-9 && d < 0.25, `90° 원호 접선 증가분 ${d}`);
+    prev = cur;
+  }
+  assert.ok(Math.abs(wrapAngle(Math.PI - railTangent('W', 'N', 1))) < 0.1, '원호 끝 접선 ≈ 북');
+  /* 45° 베지어: E → SE */
+  assert.ok(Math.abs(wrapAngle(railTangent('W', 'SE', 0) - Math.PI / 2)) < 0.02);
+  assert.ok(Math.abs(wrapAngle(railTangent('W', 'SE', 1) - Math.PI / 4)) < 0.02);
+  /* 회차 칸: 중심 전에는 들어온 방향, 중심을 지나면 반대 */
+  assert.ok(Math.abs(wrapAngle(railTangent('W', 'W', 0.25) - Math.PI / 2)) < 1e-9);
+  assert.ok(Math.abs(wrapAngle(railTangent('W', 'W', 0.5) - Math.PI / 2)) < 1e-9);
+  assert.ok(Math.abs(wrapAngle(railTangent('W', 'W', 0.75) + Math.PI / 2)) < 1e-9);
+  /* wrapAngle 은 (-π, π] */
+  assert.ok(Math.abs(wrapAngle(Math.PI) - Math.PI) < 1e-12);
+  assert.ok(Math.abs(wrapAngle(-Math.PI) - Math.PI) < 1e-12);
+  assert.ok(Math.abs(wrapAngle(3 * Math.PI / 2) + Math.PI / 2) < 1e-12);
+  /* approachAngle: 180° 차이도 한 프레임에 maxRate·dt 를 넘지 않고, 프레임 독립이다(dt 반감 → 두 번에 같은 진도) */
+  const cap = YAW_SMOOTH.loco.maxRate * (1 / 60);
+  assert.ok(Math.abs(approachAngle(0, Math.PI, 1 / 60, YAW_SMOOTH.loco.k, YAW_SMOOTH.loco.maxRate)) <= cap + 1e-12);
+  const half1 = approachAngle(1.0, 1.0 + 0.4, 1 / 120, 18, 99);
+  const twice = approachAngle(approachAngle(1.0, 1.0 + 0.4, 1 / 120, 18, 99), 1.0 + 0.4, 1 / 120, 18, 99);
+  const whole = approachAngle(1.0, 1.0 + 0.4, 1 / 60, 18, 99);
+  assert.ok(Math.abs(half1 - 1.0) > 0 && Math.abs(twice - whole) < 1e-3, '프레임률에 거의 무관한 진도');
+  assert.ok(isFinite(approachAngle(1, NaN, 1 / 60, 18, 4.5)) && approachAngle(NaN, 2, 1 / 60, 18, 4.5) === 2);
 });
