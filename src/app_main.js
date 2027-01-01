@@ -421,95 +421,61 @@
   var lastPosMap = /* @__PURE__ */ new Map();
   var lastDirMap = /* @__PURE__ */ new Map();
   var lastWagonYaw = /* @__PURE__ */ new Map();
+  var lastLocoYaw = /* @__PURE__ */ new Map();
   function trailPush(id, x, z) {
     let t = trainTrail.get(id);
     if (!t) {
       t = [];
       trainTrail.set(id, t);
     }
-    const last2 = t[t.length - 1];
-    if (!last2) {
-      t.push({ x, z, d: 0 });
-      return t;
-    }
-    const step = Math.hypot(x - last2.x, z - last2.z);
-    if (step < 0.02) return t;
-    t.push({ x, z, d: last2.d + step });
-    const total = t[t.length - 1].d;
-    while (t.length > 2 && total - t[0].d > 6) t.shift();
-    return t;
-  }
-  var OPP8 = { E: "W", W: "E", N: "S", S: "N", NE: "SW", SW: "NE", NW: "SE", SE: "NW" };
-  function backAlongPath(st2, tr, gap) {
-    const self2 = st2 && st2.cells ? st2.cells[tr.x + "," + tr.z] : null;
-    const dirPort = tr.dir && (tr.dir[0] || tr.dir[1]) ? portOfStep(tr.dir[0], tr.dir[1]) : null;
-    let exitPort = tr.path && tr.path.length ? portOfStep(tr.path[0][0] - tr.x, tr.path[0][1] - tr.z) : null;
-    let piecePortsNow = null;
-    if (self2 && PIECES[self2.piece]) piecePortsNow = piecePorts(self2.piece, self2.rot);
-    if (!exitPort && piecePortsNow && piecePortsNow.length === 2)
-      exitPort = dirPort && piecePortsNow.indexOf(dirPort) >= 0 ? dirPort : piecePortsNow[1];
-    if (!exitPort) return null;
-    const backPort = tr.path && tr.path.length ? dirPort : null;
-    let cell = [tr.x, tr.z], ex = exitPort, en = backPort ? OPP8[backPort] : OPP8[exitPort], tt = Math.max(0, Math.min(1, tr.t || 0));
-    if (piecePortsNow && piecePortsNow.length === 2 && piecePortsNow.indexOf(exitPort) >= 0)
-      en = piecePortsNow[0] === exitPort ? piecePortsNow[1] : piecePortsNow[0];
-    if (en === ex) return null;
-    let remain = gap;
-    for (let k = 0; k < 3; k++) {
-      const L = railLen(en, ex);
-      const avail = tt * L;
-      if (avail >= remain) {
-        const nt = (avail - remain) / L;
-        const p = railPos(en, ex, nt), p0 = railPos(en, ex, Math.max(0, nt - 0.03));
-        const c = cellWorld(cell[0], cell[1]);
-        return { x: c.x + p[0], z: c.z + p[1], ang: Math.atan2(p[0] - p0[0], p[1] - p0[1]), ok: true };
-      }
-      remain -= avail;
-      const prev = (tr.hist || [])[k];
-      if (!prev) {
-        const p0 = railPos(en, ex, 0), p1 = railPos(en, ex, 0.04);
-        const dx = p0[0] - p1[0], dz = p0[1] - p1[1];
-        const c = cellWorld(cell[0], cell[1]);
-        return { x: c.x + p0[0], z: c.z + p0[1], ang: Math.atan2(dx, dz), ok: false };
-      }
-      const pc = prev.split(",").map(Number);
-      const px = portOfStep(cell[0] - pc[0], cell[1] - pc[1]);
-      if (!px) return null;
-      const pp = (tr.hist || [])[k + 1];
-      let pe = OPP8[px];
-      if (pp) {
-        const ppc = pp.split(",").map(Number);
-        const bp2 = portOfStep(pc[0] - ppc[0], pc[1] - ppc[1]);
-        if (bp2) pe = OPP8[bp2];
-      }
-      cell = pc;
-      ex = px;
-      en = pe;
-      tt = 1;
-    }
-    return null;
+    return trailAdd(t, x, z);
   }
   function trailPoint(id, back, fallback) {
-    const t = trainTrail.get(id);
-    const miss = { x: fallback.x, z: fallback.z, ang: fallback.ang, ok: false };
-    if (!t || !t.length) return { x: fallback.x, z: fallback.z, ang: fallback.ang, ok: true };
-    if (t.length < 2) return { x: t[0].x, z: t[0].z, ang: fallback.ang, ok: true };
-    const head = t[t.length - 1];
-    const want = head.d - back;
-    for (let i = t.length - 1; i > 0; i--) {
-      const a2 = t[i - 1], b2 = t[i];
-      if (a2.d <= want) {
-        const k = (b2.d - want) / (b2.d - a2.d || 1);
-        return {
-          x: b2.x + (a2.x - b2.x) * k,
-          z: b2.z + (a2.z - b2.z) * k,
-          ang: Math.atan2(b2.x - a2.x, b2.z - a2.z),
-          ok: true
-        };
-      }
+    return trailSample(trainTrail.get(id), back, fallback);
+  }
+  var OPP8 = { E: "W", W: "E", N: "S", S: "N", NE: "SW", SW: "NE", NW: "SE", SE: "NW" };
+  /* Issue #4 — 기차 몸체(기관차·화차)를 부드럽게 회전시킨다.
+     회전 목표는 '다음 칸 중심'이 아니라 레일 접선(trainHeading)이고,
+     화차 위치는 기차가 지나온 자취(trail) 0.78칸 뒤, 방향은 화차→기관차 방향이다.
+     두 윤곽 모두 approachAngle 로 최단 차이 + 프레임 독립 보간 + 최대 각속도 제한을 거친다. */
+  var frameDt = 1 / 60;
+  function wagonPose(tr, w) {
+    const th = trainHeading(st, tr);
+    const dx = Math.sin(th), dz = Math.cos(th);
+    const fallback = { x: w.x - dx * WAGON_GAP, z: w.z - dz * WAGON_GAP, ang: th };
+    const wp = trailPoint(tr.id, WAGON_GAP, fallback);
+    let ang = Math.atan2(w.x - wp.x, w.z - wp.z);
+    const gapNow = Math.hypot(w.x - wp.x, w.z - wp.z);
+    if (!isFinite(ang) || gapNow < 1e-6) ang = isFinite(wp.ang) ? wp.ang : th;
+    return { x: wp.x, z: wp.z, ang };
+  }
+  function placeTrainBodies(tr, dt) {
+    const o = trainMeshes.get(tr.id);
+    if (!o) return;
+    const w = trainWorld(st, tr);
+    o.position.set(w.x, 0.02, w.z);
+    const wantLoco = trainHeading(st, tr) + Math.PI / 2 + Math.PI;
+    const curLoco = lastLocoYaw.get(tr.id);
+    const locoYaw = curLoco === void 0 ? wantLoco : approachAngle(curLoco, wantLoco, dt, YAW_SMOOTH.loco.k, YAW_SMOOTH.loco.maxRate);
+    lastLocoYaw.set(tr.id, locoYaw);
+    o.rotation.x = 0;
+    o.rotation.y = locoYaw;
+    o.rotation.z = 0;
+    lastPosMap.set(tr.id, { x: w.x, z: w.z });
+    trailPush(tr.id, w.x, w.z);
+    const wg = wagonMeshes.get(tr.id);
+    if (wg) {
+      const wp = wagonPose(tr, w);
+      wg.position.set(wp.x, 0.02, wp.z);
+      const wantWagon = wp.ang + Math.PI / 2;
+      const curWagon = lastWagonYaw.get(tr.id);
+      const wagonYaw = curWagon === void 0 ? wantWagon : approachAngle(curWagon, wantWagon, dt, YAW_SMOOTH.wagon.k, YAW_SMOOTH.wagon.maxRate);
+      lastWagonYaw.set(tr.id, wagonYaw);
+      wg.rotation.x = 0;
+      wg.rotation.y = wagonYaw;
+      wg.rotation.z = 0;
+      wg.visible = true;
     }
-    const a = t[0], b = t[1];
-    return { x: a.x, z: a.z, ang: Math.atan2(b.x - a.x, b.z - a.z), ok: true };
   }
   function clearWorld() {
     while (world.children.length) world.remove(world.children[0]);
@@ -628,53 +594,20 @@
       }
       const o = ASSETS.loco.clone(true);
       o.scale.setScalar(TRAIN_SCALE);
-      const w = trainWorld(st, tr);
-      o.position.set(w.x, 0.02, w.z);
-      if (tr.path.length && !(tr.dwell > 0)) {
-        const [nx, nz] = tr.path[0];
-        const tw = cellWorld(nx, nz);
-        o.rotation.y = Math.atan2(tw.x - w.x, tw.z - w.z) + Math.PI / 2 + Math.PI;
-      } else if (tr.dir) {
-        o.rotation.y = Math.atan2(tr.dir[0], tr.dir[1]) + Math.PI / 2 + Math.PI;
-      }
       o.add(contactShadow(2.4));
-      o.rotation.x = 0;
-      o.rotation.z = 0;
       world.add(o);
+      trainMeshes.set(tr.id, o);
       if (ASSETS.wagon) {
         const wg = ASSETS.wagon.clone(true);
         wg.scale.setScalar(TRAIN_SCALE);
         const wroute = st.routes[tr.routeId];
         if (wroute && wroute.type === "passenger") tintPassengerCoach(wg);
-        trailPush(tr.id, w.x, w.z);
-        let dirX = tr.dir ? tr.dir[0] : 1, dirZ = tr.dir ? tr.dir[1] : 0;
-        if (tr.path.length) {
-          const tw = cellWorld(tr.path[0][0], tr.path[0][1]);
-          dirX = tw.x - w.x;
-          dirZ = tw.z - w.z;
-        }
-        const len = Math.hypot(dirX, dirZ) || 1;
-        const fallback = { x: w.x - dirX / len * WAGON_GAP, z: w.z - dirZ / len * WAGON_GAP, ang: Math.atan2(dirX, dirZ) };
-        const wp = backAlongPath(st, tr, WAGON_GAP) || trailPoint(tr.id, WAGON_GAP, fallback);
-        wg.position.set(wp.x, 0.02, wp.z);
-        const wantYaw = wp.ang + Math.PI / 2;
-        const curYaw = lastWagonYaw.get(tr.id);
-        if (curYaw === void 0) {
-          wg.rotation.y = wantYaw;
-        } else {
-          let dy = wantYaw - curYaw;
-          while (dy > Math.PI) dy -= Math.PI * 2;
-          while (dy < -Math.PI) dy += Math.PI * 2;
-          wg.rotation.y = curYaw + (isFinite(dy) ? dy * 0.25 : 0);
-        }
-        lastWagonYaw.set(tr.id, wg.rotation.y);
-        wg.rotation.x = 0;
-        wg.rotation.z = 0;
         wg.add(contactShadow(2.2));
         world.add(wg);
         wagonMeshes.set(tr.id, wg);
       }
-      trainMeshes.set(tr.id, o);
+      /* Issue #4: 재건축 때도 각도를 새로 박지 않고 같은 보간 상태(lastLocoYaw·lastWagonYaw)를 이어 간다 */
+      placeTrainBodies(tr, frameDt);
     }
     updateHUD();
     updateStopSpriteScale();
@@ -1290,6 +1223,7 @@
   function loop(now) {
     const dt = Math.min(0.05, (now - last) / 1e3);
     last = now;
+    frameDt = dt > 0 ? dt : 1 / 60;
     const ev = tick(st, dt);
     if (ev.length) {
       if (ev.some((e) => e.type === "stall")) toast("\uC120\uB85C\uAC00 \uB04A\uACA8 \uAE30\uCC28\uAC00 \uBA48\uCDC4\uC2B5\uB2C8\uB2E4");
@@ -1315,49 +1249,7 @@
           trainTrail.delete(tr.id);
           tr.reversed = false;
         }
-        const w = trainWorld(st, tr);
-        o.position.set(w.x, 0.02, w.z);
-        let dirX = tr.dir ? tr.dir[0] : 1, dirZ = tr.dir ? tr.dir[1] : 0;
-        if (tr.path.length && tr.dwell <= 0) {
-          const tw = cellWorld(tr.path[0][0], tr.path[0][1]);
-          dirX = tw.x - w.x;
-          dirZ = tw.z - w.z;
-          const lp = lastPosMap.get(tr.id);
-          let hx = dirX, hz = dirZ;
-          if (lp) {
-            const mx = w.x - lp.x, mz = w.z - lp.z;
-            if (Math.hypot(mx, mz) > 4e-3) {
-              hx = mx;
-              hz = mz;
-            }
-          }
-          const target = Math.atan2(hx, hz) + Math.PI / 2 + Math.PI;
-          let dd = target - o.rotation.y;
-          while (dd > Math.PI) dd -= Math.PI * 2;
-          while (dd < -Math.PI) dd += Math.PI * 2;
-          if (!isFinite(dd)) dd = 0;
-          o.rotation.y += dd * Math.min(1, dt * 12);
-        }
-        o.rotation.x = 0;
-        o.rotation.z = 0;
-        lastPosMap.set(tr.id, { x: w.x, z: w.z });
-        trailPush(tr.id, w.x, w.z);
-        const wg = wagonMeshes.get(tr.id);
-        if (wg) {
-          const len = Math.hypot(dirX, dirZ) || 1;
-          const fallback = { x: w.x - dirX / len * WAGON_GAP, z: w.z - dirZ / len * WAGON_GAP, ang: Math.atan2(dirX, dirZ) };
-          const wp = backAlongPath(st, tr, WAGON_GAP) || trailPoint(tr.id, WAGON_GAP, fallback);
-          wg.position.set(wp.x, 0.02, wp.z);
-          const target = wp.ang + Math.PI / 2;
-          let d = target - wg.rotation.y;
-          while (d > Math.PI) d -= Math.PI * 2;
-          while (d < -Math.PI) d += Math.PI * 2;
-          if (!isFinite(d)) d = 0;
-          wg.rotation.y += d * Math.min(1, dt * 16);
-          wg.rotation.x = 0;
-          wg.rotation.z = 0;
-          lastWagonYaw.set(tr.id, wg.rotation.y);
-        }
+        placeTrainBodies(tr, dt);
       }
     }
     if (view.follow && st.trains.length) {
@@ -1464,6 +1356,7 @@
     lastDirMap.clear();
     lastPosMap.clear();
     lastWagonYaw.clear();
+    lastLocoYaw.clear();
     routeDraft = [];
     routeMade = false;
     rebuild();
@@ -1645,6 +1538,7 @@
       lastDirMap.clear();
       lastPosMap.clear();
       lastWagonYaw.clear();
+      lastLocoYaw.clear();
       routeDraft = [];
       routeMade = false;
       rebuild();
@@ -1734,6 +1628,17 @@
     wagonRot(id) {
       const wg = wagonMeshes.get(id);
       return wg ? +wg.rotation.y.toFixed(3) : null;
+    },
+    /* Issue #4 검증용: 기관차·화차 두 몸체의 현재 자세(라디안 원값) */
+    trainRot(id) {
+      const o = trainMeshes.get(id);
+      return o ? o.rotation.y : null;
+    },
+    bodies() {
+      const out = [];
+      for (const [id, o] of trainMeshes) out.push({ id, kind: "loco", rot: o.rotation.y, x: o.position.x, z: o.position.z, rx: o.rotation.x, rz: o.rotation.z, visible: !!o.visible });
+      for (const [id, wg] of wagonMeshes) out.push({ id, kind: "wagon", rot: wg.rotation.y, x: wg.position.x, z: wg.position.z, rx: wg.rotation.x, rz: wg.rotation.z, visible: !!wg.visible });
+      return out;
     },
     focus(x, z, dist) {
       const w = cellWorld(x, z);

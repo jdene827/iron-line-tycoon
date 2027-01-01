@@ -180,11 +180,9 @@ export function railGeom(a, b){
   geoCache.set(kk, g);
   return g;
 }
-/* 호길이 t(0~1) → 칸 로컬 좌표 */
-export function railPos(a, b, t){
-  const g = railGeom(a, b);
-  if (!g) return [0,0];
-  const target = Math.max(0, Math.min(1, t)) * g.len;
+/* 호길이 s(절대 거리) → 칸 로컬 좌표 */
+function railPosArc(g, s){
+  const target = Math.max(0, Math.min(g.len, s));
   let i = 1;
   while (i < g.cum.length-1 && g.cum[i] < target) i++;
   const seg = g.cum[i] - g.cum[i-1] || 1;
@@ -192,8 +190,110 @@ export function railPos(a, b, t){
   const p0 = g.pts[i-1], p1 = g.pts[i];
   return [p0[0] + (p1[0]-p0[0])*u, p0[1] + (p1[1]-p0[1])*u];
 }
+/* 호길이 t(0~1) → 칸 로컬 좌표 */
+export function railPos(a, b, t){
+  const g = railGeom(a, b);
+  if (!g) return [0,0];
+  return railPosArc(g, Math.max(0, Math.min(1, t)) * g.len);
+}
 /* 칸 안 레일 길이 — 등속 주행의 분모 */
 export function railLen(a, b){ const g = railGeom(a,b); return g ? g.len : 1; }
+/* 레일 위 t 지점의 진행 방향 접선 θ = atan2(dx, dz) (Issue #4)
+   앞뒤로 짧은 호길이 표본을 잡아 차분한다 — 직선·원호·베지어 모두 연속이다.
+   회차 칸(a===b)은 중심에서 접선이 180° 뒤집히므로, 중심에 서 있는 동안(t<=0.5)은
+   들어온 방향을 유지한다. */
+export function railTangent(a, b, t){
+  const g = railGeom(a, b);
+  if (!g) return null;
+  const L = g.len, h = Math.min(0.05, L * 0.25);
+  const s = Math.max(0, Math.min(1, t)) * L;
+  let s0 = Math.max(0, s - h), s1 = Math.min(L, s + h);
+  if (a === b){
+    const mid = L / 2;
+    if (s <= mid){ s1 = Math.min(mid, s + h); }
+    else { s0 = Math.max(mid, s - h); }
+  }
+  const p0 = railPosArc(g, s0), p1 = railPosArc(g, s1);
+  const dx = p1[0] - p0[0], dz = p1[1] - p0[1];
+  if (Math.abs(dx) < 1e-9 && Math.abs(dz) < 1e-9) return null;
+  return Math.atan2(dx, dz);
+}
+/* 최단 각도 차이 (-π, π] */
+export function wrapAngle(a){
+  let x = a;
+  while (x > Math.PI) x -= Math.PI * 2;
+  while (x <= -Math.PI) x += Math.PI * 2;
+  return x;
+}
+/* 기관차 머리의 진행 방향 θ = atan2(dx, dz). 레일 접선을 우선하고, 길이 없으면 tr.dir 로 돌아간다 */
+export function trainHeading(st, tr){
+  if (tr && tr.path && tr.path.length){
+    const [nx, nz] = tr.path[0];
+    const cp = cellPorts(tr, nx, nz, st);
+    if (cp.entryPort && cp.exitPort){
+      const h = railTangent(cp.entryPort, cp.exitPort, tr.t || 0);
+      if (h !== null && isFinite(h)) return h;
+    }
+  }
+  if (tr && tr.dir && (tr.dir[0] || tr.dir[1])) return Math.atan2(tr.dir[0], tr.dir[1]);
+  return 0;
+}
+/* 부드러운 회전 기본값 — 기관차·화차 공통 (Issue #4)
+   k: 지수 수렴 속도(1/s), maxRate: 최대 각속도(rad/s).
+   90° 원호(반지름 0.5)를 속도 1.5로 돌 때 필요 각속도는 약 3.0 rad/s → 여유를 두고 4.5. */
+export const YAW_SMOOTH = { loco: { k: 18, maxRate: 4.5 }, wagon: { k: 16, maxRate: 4.5 } };
+/* 프레임 독립 각도 보간: 최단 차이 × (1-exp(-k·dt)), 최대 각속도 제한. 스냅·역회전 없음 */
+export function approachAngle(cur, target, dt, k, maxRate){
+  if (!isFinite(cur)) return target;
+  if (!isFinite(target)) return cur;
+  const ddt = Math.max(0, dt || 0);
+  const d = wrapAngle(target - cur);
+  let step = d * (1 - Math.exp(-k * ddt));
+  const lim = maxRate * ddt;
+  if (step > lim) step = lim; else if (step < -lim) step = -lim;
+  return cur + step;
+}
+/* 기차가 지나온 자취(trail)에 점을 쌓는다 — 뒤차 위치·방향의 단일 출처 (Issue #4) */
+export function trailAdd(t, x, z){
+  if (!t) return t;
+  const last2 = t[t.length - 1];
+  if (!last2){ t.push({ x, z, d: 0 }); return t; }
+  const step = Math.hypot(x - last2.x, z - last2.z);
+  if (step < 0.005) return t;
+  t.push({ x, z, d: last2.d + step });
+  const total = t[t.length - 1].d;
+  while (t.length > 2 && total - t[0].d > 6) t.shift();
+  return t;
+}
+/* 자취를 따라 back 만큼 뒤 지점. 자취가 짧으면 첫 구간 방향으로 뒤를 연장한다(넉넉한 fallback).
+   연장식이라 자취가 back 길이를 넘기는 순간에도 위치가 툭 튀지 않는다. */
+export function trailSample(t, back, fallback){
+  const miss = { x: fallback.x, z: fallback.z, ang: fallback.ang, ok: false };
+  if (!t || t.length < 2) return miss;
+  const head = t[t.length - 1];
+  const want = head.d - back;
+  if (want < t[0].d){
+    const a = t[0], b = t[1];
+    const dx = b.x - a.x, dz = b.z - a.z;
+    const segLen = Math.hypot(dx, dz) || 1;
+    const extra = t[0].d - want;
+    return { x: a.x - dx / segLen * extra, z: a.z - dz / segLen * extra, ang: Math.atan2(dx, dz), ok: false };
+  }
+  for (let i = t.length - 1; i > 0; i--){
+    const a2 = t[i - 1], b2 = t[i];
+    if (a2.d <= want){
+      const k = (b2.d - want) / (b2.d - a2.d || 1);
+      return {
+        x: b2.x + (a2.x - b2.x) * k,
+        z: b2.z + (a2.z - b2.z) * k,
+        ang: Math.atan2(b2.x - a2.x, b2.z - a2.z),
+        ok: true
+      };
+    }
+  }
+  const a = t[0], b = t[1];
+  return { x: a.x, z: a.z, ang: Math.atan2(b.x - a.x, b.z - a.z), ok: true };
+}
 /* 이 칸에 들어온 포트와 나갈 포트 */
 export function cellPorts(tr, nx, nz, st){
   const exitPort = portOfStep(nx - tr.x, nz - tr.z);
@@ -546,7 +646,7 @@ export function routeLoopPath(st, route, fromCell, avoidCell){
 
 /* ---------- 기차 ---------- */
 export const TRAIN_LEN = 0.34 + 1.0 + 0.78;   // 뒤 물러남 + 기관차 + 화차 간격
-const SPEED = 1.5;
+export const SPEED = 1.5;
 const DWELL = 0.9;
 const WAIT_ALERT = 8;                          // 8초 이상 진전 없으면 알림 (설계안 v5 §3.4 규칙 F)
 
