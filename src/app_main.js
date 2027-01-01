@@ -222,6 +222,15 @@
   var TRAIN_SCALE = 0.6;
   var WAGON_GAP = 0.78;
   var STOP_SIDE_OFFSET = 0.6;
+  /* Issue #2 — 승강장 지붕 H안(용마루 1.606 · 하면 1.500) 기준으로 역 배지(파란 원 아이콘 · `1 역` 라벨)를
+     약 18% 축소하고 지붕 가장자리에 밀착시킨다. 스프라이트는 확대/축소해도 화면 크기가 일정하도록
+     월드 크기가 view.dist 에 비례해 변하므로, 배지의 밑면(라벨)/윗면(아이콘)을 지붕 기준선에 고정한다. */
+  var STOP_MARK_SIZE = 0.36;
+  var STOP_LABEL_SIZE = 0.5;
+  var STOP_MARK_CORE = 88 / 96;
+  var STOP_LABEL_BOX = 96 / 132;
+  var ROOF_RIDGE_Y = 1.606;
+  var ROOF_UNDERSIDE_Y = 1.5;
   var LINK_DOT_GEO = new SphereGeometry(0.06, 10, 8);
   var LINK_DOT_OK = new MeshStandardMaterial({ color: 3129178, emissive: 1866296, roughness: 0.6 });
   var LINK_DOT_NO = new MeshStandardMaterial({ color: 15769658, emissive: 9065488, roughness: 0.6 });
@@ -294,7 +303,7 @@
   }
   function stopMarkerSprite(kind) {
     const sp = new Sprite(new SpriteMaterial({ map: stopMarkerTexture(kind), transparent: true, depthTest: false }));
-    sp.scale.set(0.44, 0.44, 1);
+    sp.scale.set(STOP_MARK_SIZE, STOP_MARK_SIZE, 1);
     sp.renderOrder = 20;
     return sp;
   }
@@ -303,8 +312,10 @@
     const base = view.baseDist || view.dist || 1;
     const f = Math.min(1, Math.max(0.34, (view.dist || 1) / base));
     for (const it of stopSprites) {
-      const hh = (it.kind === "label" ? 0.62 : 0.44) * f;
+      const hh = (it.kind === "label" ? STOP_LABEL_SIZE : STOP_MARK_SIZE) * f;
       it.sp.scale.set(it.kind === "label" ? hh * (LABEL_W / LABEL_H) : hh, hh, 1);
+      if (it.anchorBottom != null) it.sp.position.y = it.anchorBottom + hh * STOP_LABEL_BOX / 2;
+      else if (it.anchorTop != null) it.sp.position.y = it.anchorTop - hh * STOP_MARK_CORE / 2;
     }
   }
   var LABEL_W = 384;
@@ -360,7 +371,7 @@
   }
   function stopLabelSprite(nums, kindName) {
     const sp = new Sprite(new SpriteMaterial({ map: stopLabelTexture(nums, kindName), transparent: true, depthTest: false }));
-    const h = 0.62;
+    const h = STOP_LABEL_SIZE;
     sp.scale.set(h * (LABEL_W / LABEL_H), h, 1);
     sp.renderOrder = 21;
     return sp;
@@ -582,18 +593,21 @@
       const mk = stopMarkerSprite(sp.kind);
       const blen = Math.abs(d[0]) + Math.abs(d[1]) === 2 ? Math.SQRT1_2 : 1;
       const mdir = islandDir || d, mlen = Math.abs(mdir[0]) + Math.abs(mdir[1]) === 2 ? Math.SQRT1_2 : 1;
-      const bx = platform ? mdir[0] * 0.34 * mlen : 0, bz = platform ? mdir[1] * 0.34 * mlen : 0;
-      mk.position.set(cw.x + bx, platform ? 1.18 : 0.85, cw.z + bz);
+      /* 승강장 배지는 지붕 용마루 바로 위(승강장 중심 = 0.5)에 올려 어느 회전 각도에서도
+         지붕 가장자리(용마루 선)에 붙어 보이게 한다 (기존 0.34 는 지붕 한쪽 가장자리에 치우쳐
+         반대편에서 볼 때 지붕 위로 떠 보였다). */
+      const bx = platform ? mdir[0] * 0.5 * mlen : 0, bz = platform ? mdir[1] * 0.5 * mlen : 0;
+      mk.position.set(cw.x + bx, platform ? ROOF_UNDERSIDE_Y - STOP_MARK_SIZE * STOP_MARK_CORE / 2 : 0.85, cw.z + bz);
       mk.name = "stop-dot";
       world.add(mk);
-      stopSprites.push({ sp: mk, kind: "mark" });
+      stopSprites.push({ sp: mk, kind: "mark", anchorTop: platform ? ROOF_UNDERSIDE_Y : null });
       const nums = (stopRoutes[sp.id] || []).slice().sort((a, b) => a - b);
       const kindName = (STOP_KINDS[sp.kind] || {}).name || sp.kind;
       const lb = stopLabelSprite(nums, kindName);
-      lb.position.set(cw.x + bx, platform ? 1.78 : 1.62, cw.z + bz);
+      lb.position.set(cw.x + bx, platform ? ROOF_RIDGE_Y + STOP_LABEL_SIZE * STOP_LABEL_BOX / 2 : 1.62, cw.z + bz);
       lb.name = "stop-label";
       world.add(lb);
-      stopSprites.push({ sp: lb, kind: "label" });
+      stopSprites.push({ sp: lb, kind: "label", anchorBottom: platform ? ROOF_RIDGE_Y : null });
     }
     if (ASSETS.tree) {
       for (const [x, z, s2] of [[3, 1, 1], [4, 1, 0.85], [6, 6, 0.95], [7, 7, 1], [8, 6, 0.9], [2, 4, 0.9], [6, 9, 1], [9, 4, 0.85]]) {
@@ -663,6 +677,7 @@
       trainMeshes.set(tr.id, o);
     }
     updateHUD();
+    updateStopSpriteScale();
   }
   function updateHUD() {
     document.getElementById("money").textContent = Math.round(st.money).toLocaleString("ko-KR");
