@@ -412,15 +412,23 @@ export function stationSideBlocked(st, x, z){
   return null;
 }
 
+function trainDin(tr){
+  if (tr && Array.isArray(tr.dir) && (tr.dir[0] || tr.dir[1])){
+    return Math.sign(tr.dir[0]) + ',' + Math.sign(tr.dir[1]);
+  }
+  return null;
+}
+
 /* 선로가 바뀌었거나 철거됐을 때 영향받는 열차의 경로를 즉시 재계산하거나 세운다 */
 function recheckTrainsAfterTrackChange(st, cx, cz){
   for (const tr of st.trains || []){
     const route = st.routes && st.routes[tr.routeId];
+    const din0 = stopAt(st, tr.x, tr.z) ? null : trainDin(tr);
     if (tr.stalled){
-      const next = route ? resumeRoutePath(st, route, [tr.x, tr.z]) : null;
+      const next = route ? resumeRoutePath(st, route, [tr.x, tr.z], din0) : null;
       if (next && next.length){
         tr.path = next;
-        tr.dir = null;
+        if (!din0) tr.dir = [Math.sign(next[0][0] - tr.x), Math.sign(next[0][1] - tr.z)];
         tr.t = 0;
         tr.stalled = false;
         tr._retryT = 0;
@@ -430,10 +438,10 @@ function recheckTrainsAfterTrackChange(st, cx, cz){
     if (!Array.isArray(tr.path) || !tr.path.length) continue;
     const hit = tr.path.some((p) => p[0] === cx && p[1] === cz);
     if (!hit) continue;
-    const next = route ? resumeRoutePath(st, route, [tr.x, tr.z]) : null;
+    const next = route ? resumeRoutePath(st, route, [tr.x, tr.z], din0) : null;
     if (next && next.length){
       tr.path = next;
-      tr.dir = null;
+      if (!din0) tr.dir = [Math.sign(next[0][0] - tr.x), Math.sign(next[0][1] - tr.z)];
     } else {
       tr.path = [];
       tr.stalled = true;
@@ -719,8 +727,8 @@ export function routeLoopPath(st, route, fromCell, avoidCell){
   return path;
 }
 
-/* 선로 중간에 멈춘 열차가 현재 칸에서 실제로 1칸씩 이어지는 경로를 돌려준다 */
-function resumeRoutePath(st, route, fromCell){
+/* 선로 중간에 멈춘 열차가 현재 칸에서 진행 방향(din0)을 유지한 채 실제로 1칸씩 이어지는 경로를 돌려준다 */
+function resumeRoutePath(st, route, fromCell, din0){
   if (!route || !fromCell) return null;
   const cells = route.stops.map(id => { const s = st.stops[id]; return s ? [s.x, s.z] : null; }).filter(Boolean);
   if (cells.length < 2) return null;
@@ -732,7 +740,7 @@ function resumeRoutePath(st, route, fromCell){
   let bestToStop = null;
   let bestStop = null;
   for (const c of cells){
-    const leg = findPath(st, fromCell, c);
+    const leg = findPath(st, fromCell, c, null, 0, null, din0 || null);
     if (leg && leg.length >= 2 && (!bestToStop || leg.length < bestToStop.length)){
       bestToStop = leg;
       bestStop = c;
@@ -1079,10 +1087,11 @@ export function tick(st, dt){
         const r = st.routes && st.routes[tr.routeId];
         const cur = cellAt(st, tr.x, tr.z);
         if (r && cur && cur.kind === 'track'){
-          const next = resumeRoutePath(st, r, [tr.x, tr.z]);
+          const din0 = stopAt(st, tr.x, tr.z) ? null : trainDin(tr);
+          const next = resumeRoutePath(st, r, [tr.x, tr.z], din0);
           if (next && next.length){
             tr.path = next;
-            tr.dir = null;
+            if (!din0) tr.dir = [Math.sign(next[0][0] - tr.x), Math.sign(next[0][1] - tr.z)];
             tr.t = 0;
             tr.stalled = false;
           }
@@ -1098,10 +1107,11 @@ export function tick(st, dt){
     if (!tr.path.length){
       const route = st.routes[tr.routeId];
       if (!route){ tr.stalled = true; events.push({ type:'stall', train:tr.id }); continue; }
-      const next = resumeRoutePath(st, route, [tr.x, tr.z]);
+      const din0 = stopAt(st, tr.x, tr.z) ? null : trainDin(tr);
+      const next = resumeRoutePath(st, route, [tr.x, tr.z], din0);
       if (!next || !next.length){ tr.stalled = true; events.push({ type:'stall', train:tr.id }); continue; }
       tr.path = next;
-      tr.dir = [Math.sign(next[0][0]-tr.x), Math.sign(next[0][1]-tr.z)];
+      if (!din0) tr.dir = [Math.sign(next[0][0]-tr.x), Math.sign(next[0][1]-tr.z)];
     }
     const [nx,nz] = tr.path[0];
     const nk = key(nx, nz);
@@ -1111,10 +1121,11 @@ export function tick(st, dt){
       ? cellPorts(tr, nx, nz, st) : null;
     if (!curCell || !nextCell || curCell.kind !== 'track' || nextCell.kind !== 'track' || !cpCheck || !cpCheck.entryPort || !cpCheck.exitPort){
       const route2 = st.routes[tr.routeId];
-      const reroute = route2 ? resumeRoutePath(st, route2, [tr.x, tr.z]) : null;
+      const din0 = stopAt(st, tr.x, tr.z) ? null : trainDin(tr);
+      const reroute = route2 ? resumeRoutePath(st, route2, [tr.x, tr.z], din0) : null;
       if (reroute && reroute.length){
         tr.path = reroute;
-        tr.dir = null;
+        if (!din0) tr.dir = [Math.sign(reroute[0][0] - tr.x), Math.sign(reroute[0][1] - tr.z)];
       } else {
         tr.path = [];
         tr.stalled = true;
