@@ -1232,8 +1232,8 @@
       const here = cellAt(st, x, z);
       const existing = stopAt(st, x, z);
       if (existing) {
-        flipStopSide(st, existing.id);
-        toast("\uC2B9\uAC15\uC7A5 \uBC29\uD5A5 \u2192 " + existing.side);
+        const fr = flipStopSide(st, existing.id);
+        toast(fr.ok ? "\uC2B9\uAC15\uC7A5 \uBC29\uD5A5 \u2192 " + existing.side : fr.reason || "\uBC29\uD5A5\uC744 \uBC14\uAFC0 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4");
       } else if (!here || here.kind !== "track") {
         toast("\uBA3C\uC800 \uC120\uB85C\uB97C \uAE54\uC544 \uC8FC\uC138\uC694");
       } else {

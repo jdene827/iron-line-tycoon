@@ -33953,14 +33953,47 @@ function islandPair(st, x, z, side){
 }
 
 /* ---------- 선로 ---------- */
+/* 역(승강장·역사)이 차지하는 인접 칸인지 확인 — 선로가 역을 뚫지 못하게 한다 */
+function stationSideBlocked(st, x, z){
+  for (const id of Object.keys(st.stops || {})){
+    const s = st.stops[id];
+    if (!s || s.pair) continue; // 섬식은 두 선로 사이를 공유한다
+    const d = STEP[s.side];
+    if (!d) continue;
+    if (s.x + d[0] === x && s.z + d[1] === z) return s;
+  }
+  return null;
+}
+
+/* 선로가 바뀌었거나 철거됐을 때 영향받는 열차의 경로를 즉시 재계산하거나 세운다 */
+function recheckTrainsAfterTrackChange(st, cx, cz){
+  for (const tr of st.trains || []){
+    if (!Array.isArray(tr.path) || !tr.path.length) continue;
+    const hit = tr.path.some((p) => p[0] === cx && p[1] === cz);
+    if (!hit) continue;
+    const route = st.routes && st.routes[tr.routeId];
+    const cameFrom = tr.hist && tr.hist[0] ? tr.hist[0].split(',').map(Number) : null;
+    const next = route ? routeLoopPath(st, route, [tr.x, tr.z], cameFrom) : null;
+    if (next && next.length){
+      tr.path = next;
+    } else {
+      tr.path = [];
+      tr.stalled = true;
+    }
+  }
+}
+
 function placeTrack(st, x, z, piece, rot){
   if (x < 0 || z < 0 || x >= GRID || z >= GRID) return { ok:false, reason:'맵 밖입니다' };
   const cur = cellAt(st, x, z);
   if (cur && cur.kind !== 'track') return { ok:false, reason:'다른 건물이 있습니다' };
+  if (!cur && stationSideBlocked(st, x, z))
+    return { ok:false, reason:'역(승강장) 방향에는 선로를 놓을 수 없습니다' };
   if (cur && cur.piece === piece && cur.rot === rot) return { ok:true, unchanged:true };
   if (st.money < COST.track && !cur) return { ok:false, reason:'자금 부족' };
   if (!cur) st.money -= COST.track;
   st.cells[key(x,z)] = { kind:'track', piece, rot };
+  if (cur) recheckTrainsAfterTrackChange(st, x, z);
   return { ok:true, cost: cur ? 0 : COST.track };
 }
 
@@ -34021,6 +34054,7 @@ function removeAt(st, x, z){
   if (cur.kind === 'track'){
     refund += COST.track;
     delete st.cells[key(x,z)];
+    recheckTrainsAfterTrackChange(st, x, z);
   }
   return { ok:true, refund };
 }
@@ -34035,12 +34069,16 @@ function placeStop(st, x, z, kind, side){
   /* 정류장은 직선(가로·세로·대각) 칸에만 — 곡선·분기 칸은 승강장이 레일을 가로지른다 (피클 #3962) */
   if (cell.piece !== 'straight' && cell.piece !== 'diag')
     return { ok:false, reason:'정류장은 직선 칸에만 놓을 수 있습니다 — 곡선·분기 칸은 피해서 놓아 주세요' };
+  const sd = side || autoSide(st, x, z);
+  const pair = islandPair(st, x, z, sd);
+  const dside = STEP[sd];
+  if (dside && !pair && cellAt(st, x + dside[0], z + dside[1])){
+    return { ok:false, reason:'역 쪽에 이미 선로가 있습니다 — 빈 공간이 있는 직선 칸에 놓아 주세요' };
+  }
   if (st.money < def.cost) return { ok:false, reason:'자금 부족' };
   st.money -= def.cost;
   const id = 's' + st.nextStopId++;
-  const sd = side || autoSide(st, x, z);
   const rec = { id, kind, x, z, side: sd };
-  const pair = islandPair(st, x, z, sd);
   if (pair && !stopAt(st, pair[0], pair[1])) rec.pair = pair;   // 섬식이면 반대편 선로도 이 정류장이 받는다
   st.stops[id] = rec;
   return { ok:true, id, cost:def.cost, stop: st.stops[id] };
@@ -34086,7 +34124,12 @@ function removeStop(st, id){
 function flipStopSide(st, id){
   const s = st.stops[id];
   if (!s) return { ok:false };
-  s.side = { N:'S', S:'N', E:'W', W:'E', NE:'SW', SW:'NE', NW:'SE', SE:'NW' }[s.side] || 'N';
+  const next = { N:'S', S:'N', E:'W', W:'E', NE:'SW', SW:'NE', NW:'SE', SE:'NW' }[s.side] || 'N';
+  const d = STEP[next];
+  if (d && !s.pair && cellAt(st, s.x + d[0], s.z + d[1])){
+    return { ok:false, reason:'반대편에 선로가 있어 역 방향을 바꿀 수 없습니다' };
+  }
+  s.side = next;
   return { ok:true, side:s.side };
 }
 
@@ -34518,6 +34561,23 @@ function tick(st, dt){
     }
     const [nx,nz] = tr.path[0];
     const nk = key(nx, nz);
+    const nextCell = cellAt(st, nx, nz);
+    const curCell = cellAt(st, tr.x, tr.z);
+    const cpCheck = (curCell && nextCell && curCell.kind === 'track' && nextCell.kind === 'track')
+      ? cellPorts(tr, nx, nz, st) : null;
+    if (!curCell || !nextCell || curCell.kind !== 'track' || nextCell.kind !== 'track' || !cpCheck || !cpCheck.entryPort || !cpCheck.exitPort){
+      const route2 = st.routes[tr.routeId];
+      const cameFrom2 = tr.hist && tr.hist[0] ? tr.hist[0].split(',').map(Number) : null;
+      const reroute = route2 ? routeLoopPath(st, route2, [tr.x, tr.z], cameFrom2) : null;
+      if (reroute && reroute.length){
+        tr.path = reroute;
+      } else {
+        tr.path = [];
+        tr.stalled = true;
+        events.push({ type:'stall', train:tr.id });
+      }
+      continue;
+    }
     const owner = cellOwner.get(nk);
     if (owner !== undefined && owner !== tr.id){ holdTrain(tr, dt, events); continue; }
     const route = st.routes[tr.routeId];
@@ -35989,8 +36049,8 @@ function isEmptySave(st){
       const here = cellAt(st, x, z);
       const existing = stopAt(st, x, z);
       if (existing) {
-        flipStopSide(st, existing.id);
-        toast("\uC2B9\uAC15\uC7A5 \uBC29\uD5A5 \u2192 " + existing.side);
+        const fr = flipStopSide(st, existing.id);
+        toast(fr.ok ? "\uC2B9\uAC15\uC7A5 \uBC29\uD5A5 \u2192 " + existing.side : fr.reason || "\uBC29\uD5A5\uC744 \uBC14\uAFC0 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4");
       } else if (!here || here.kind !== "track") {
         toast("\uBA3C\uC800 \uC120\uB85C\uB97C \uAE54\uC544 \uC8FC\uC138\uC694");
       } else {
