@@ -325,7 +325,7 @@ export function key(x, z){ return x + ',' + z; }
 export const STOP_KINDS = {
   station:  { name:'역',     cost:150, accepts:[], produces:null, demand:0, paxAccepts:true, paxDemand:3 },
   mine:     { name:'탄광',   cost:120, accepts:[], produces:'coal', demand:0, paxAccepts:false, paxDemand:0 },
-  refinery: { name:'제철소', cost:200, accepts:['coal'], produces:'steel', demand:0, paxAccepts:false, paxDemand:0 },
+  refinery: { name:'제철소', cost:200, accepts:['coal'], produces:'steel', requiresInput:true, demand:0, paxAccepts:false, paxDemand:0 },
   city:     { name:'도시',   cost:180, accepts:['coal','steel'], produces:null, demand:1, paxAccepts:true, paxDemand:3 },
 };
 export const CARGO_NAME = { coal:'석탄', steel:'철강' };
@@ -803,11 +803,18 @@ export function dispatchTrain(st, routeId){
   if (startIdx < 0) return { ok:false, reason:'선로가 열차로 가득 찼습니다' };
   const startCell = path[startIdx];
   st.money -= COST.train;
+  const prevCells = [];
+  if (path.length >= 2){
+    for (let k = Math.min(2, path.length - 1); k >= 1; k--){
+      const idx = (startIdx - k + path.length) % path.length;
+      prevCells.push([path[idx][0], path[idx][1]]);
+    }
+  }
   const tr = {
     id: st.nextTrainId++, routeId: rid,
     x: startCell[0], z: startCell[1], path: path.slice(startIdx+1), t: 0.5, dir: null,   // 칸 가운데에서 출발
-    hist: [], len: TRAIN_LEN,
-    cargo: null, pax: 0, dwell: DWELL, stalled: false,
+    hist: [], prev: prevCells, len: TRAIN_LEN,
+    cargo: null, pax: 0, paxFrom: null, dwell: DWELL, stalled: false,
     waitT: 0, waitAlert: false,
     deliveries: 0, cargoCount: 0,
   };
@@ -854,10 +861,14 @@ function handleStop(st, tr, stop, events){
       st.money += earned;
       st.deliveries += 1;
       tr.deliveries += 1;
+      if (def.requiresInput && tr.cargo === 'coal'){
+        stop.bufferCoal = (stop.bufferCoal || 0) + 1;
+      }
       events.push({ type:'unload', train:tr.id, cargo:tr.cargo, money:earned, stop:stop.id });
       tr.cargo = null;
     }
-    if (!tr.cargo && def.produces){
+    if (!tr.cargo && def.produces && (!def.requiresInput || (stop.bufferCoal || 0) > 0)){
+      if (def.requiresInput) stop.bufferCoal = Math.max(0, (stop.bufferCoal || 0) - 1);
       tr.cargo = def.produces;
       tr.cargoCount += 1;
       events.push({ type:'load', train:tr.id, cargo:tr.cargo, stop:stop.id });
@@ -865,15 +876,22 @@ function handleStop(st, tr, stop, events){
   } else {
     let earned = 0;
     if (tr.pax > 0 && def.paxAccepts){
-      earned = tr.pax * PAX_FARE;
+      let unitFare = PAX_FARE;
+      if (Array.isArray(tr.paxFrom) && tr.paxFrom.length === 2){
+        const d = Math.hypot(stop.x - tr.paxFrom[0], stop.z - tr.paxFrom[1]);
+        unitFare = Math.max(4, Math.round(PAX_FARE * (0.4 + d * 0.2)));
+      }
+      earned = tr.pax * unitFare;
       st.money += earned;
       st.paxTotal += tr.pax;
       st.deliveries += 1;
       events.push({ type:'unload_pax', train:tr.id, pax:tr.pax, money:earned, stop:stop.id });
       tr.pax = 0;
+      tr.paxFrom = null;
     }
     if (def.paxDemand > 0 && tr.pax === 0){
       tr.pax = def.paxDemand;
+      tr.paxFrom = [stop.x, stop.z];
       events.push({ type:'load_pax', train:tr.id, pax:tr.pax, stop:stop.id });
     }
   }
@@ -1002,7 +1020,10 @@ export function serialize(st){
     cells: st.cells, stops: st.stops, routes: st.routes,
     nextStopId: st.nextStopId, nextRouteId: st.nextRouteId, nextTrainId: st.nextTrainId,
     trains: st.trains.map(t=>({ id:t.id, routeId:t.routeId, x:t.x, z:t.z, path:t.path, t:t.t,
-                                cargo:t.cargo, pax:t.pax, dwell:t.dwell, stalled:!!t.stalled, pendingStop:t.pendingStop||null,
+                                dir: Array.isArray(t.dir) ? t.dir.slice() : null,
+                                hist: Array.isArray(t.hist) ? t.hist.slice() : [],
+                                cargo:t.cargo, pax:t.pax, paxFrom: Array.isArray(t.paxFrom) ? t.paxFrom.slice() : null,
+                                dwell:t.dwell, stalled:!!t.stalled, pendingStop:t.pendingStop||null,
                                 deliveries:t.deliveries, cargoCount:t.cargoCount })),
   }));
 }

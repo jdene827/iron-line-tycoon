@@ -229,8 +229,10 @@
   var STOP_LABEL_SIZE = 0.5;
   var STOP_MARK_CORE = 88 / 96;
   var STOP_LABEL_BOX = 96 / 132;
-  var ROOF_RIDGE_Y = 1.606;
-  var ROOF_UNDERSIDE_Y = 1.5;
+  /* K2 스케치 승강장 (큐 #4031): 낮은 오픈 승강장 + 뒤쪽 박공 역사(용마루 0.551 · 하면 0.50), 섬식 가스등 위 0.545 */
+  var ROOF_RIDGE_Y = 0.551;
+  var ROOF_UNDERSIDE_Y = 0.5;
+  var ISLAND_BADGE_Y = 0.545;
   var LINK_DOT_GEO = new SphereGeometry(0.06, 10, 8);
   var LINK_DOT_OK = new MeshStandardMaterial({ color: 3129178, emissive: 1866296, roughness: 0.6 });
   var LINK_DOT_NO = new MeshStandardMaterial({ color: 15769658, emissive: 9065488, roughness: 0.6 });
@@ -459,6 +461,38 @@
     o.rotation.x = 0;
     o.rotation.y = locoYaw;
     o.rotation.z = 0;
+    const existingTrail = trainTrail.get(tr.id);
+    if ((!existingTrail || existingTrail.length < 2) && (Array.isArray(tr.prev) && tr.prev.length || Array.isArray(tr.hist) && tr.hist.length)) {
+      const seedCells = [];
+      if (Array.isArray(tr.prev) && tr.prev.length) {
+        for (const pc of tr.prev) {
+          if (Array.isArray(pc) && pc.length === 2) seedCells.push([pc[0], pc[1]]);
+        }
+      } else if (Array.isArray(tr.hist) && tr.hist.length) {
+        for (let hi = tr.hist.length - 1; hi >= 0; hi--) {
+          const hk = String(tr.hist[hi]).split(",").map(Number);
+          if (hk.length === 2 && isFinite(hk[0]) && isFinite(hk[1])) seedCells.push([hk[0], hk[1]]);
+        }
+      }
+      seedCells.push([tr.x, tr.z]);
+      const pts = [];
+      for (let i = 0; i < seedCells.length; i++) {
+        const cw = cellWorld(seedCells[i][0], seedCells[i][1]);
+        pts.push(i === seedCells.length - 1 ? { x: w.x, z: w.z } : { x: cw.x, z: cw.z });
+      }
+      // densify segments backward and keep up to ~1.2 cells so trailSample(0.78) always lands on rail
+      const dense = [];
+      for (let i = 0; i < pts.length - 1; i++) {
+        const p0 = pts[i], p1 = pts[i + 1];
+        const segLen = Math.hypot(p1.x - p0.x, p1.z - p0.z);
+        const steps = Math.max(1, Math.ceil(segLen / 0.05));
+        for (let s = 0; s < steps; s++) {
+          const u = s / steps;
+          dense.push({ x: p0.x + (p1.x - p0.x) * u, z: p0.z + (p1.z - p0.z) * u });
+        }
+      }
+      for (const dp of dense) trailPush(tr.id, dp.x, dp.z);
+    }
     lastPosMap.set(tr.id, { x: w.x, z: w.z });
     trailPush(tr.id, w.x, w.z);
     const wg = wagonMeshes.get(tr.id);
@@ -561,17 +595,22 @@
          지붕 가장자리(용마루 선)에 붙어 보이게 한다 (기존 0.34 는 지붕 한쪽 가장자리에 치우쳐
          반대편에서 볼 때 지붕 위로 떠 보였다). */
       const bx = platform ? mdir[0] * 0.5 * mlen : 0, bz = platform ? mdir[1] * 0.5 * mlen : 0;
-      mk.position.set(cw.x + bx, platform ? ROOF_UNDERSIDE_Y - STOP_MARK_SIZE * STOP_MARK_CORE / 2 : 0.85, cw.z + bz);
+      const isIsland = !!(platform && islandDir);
+      const topY = isIsland ? ISLAND_BADGE_Y : ROOF_UNDERSIDE_Y;
+      const botY = isIsland ? ISLAND_BADGE_Y : ROOF_RIDGE_Y;
+      mk.position.set(cw.x + bx, platform ? topY - STOP_MARK_SIZE * STOP_MARK_CORE / 2 : 0.85, cw.z + bz);
       mk.name = "stop-dot";
       world.add(mk);
-      stopSprites.push({ sp: mk, kind: "mark", anchorTop: platform ? ROOF_UNDERSIDE_Y : null });
+      stopSprites.push({ sp: mk, kind: "mark", anchorTop: platform ? topY : null });
       const nums = (stopRoutes[sp.id] || []).slice().sort((a, b) => a - b);
-      const kindName = (STOP_KINDS[sp.kind] || {}).name || sp.kind;
+      const kindBase = (STOP_KINDS[sp.kind] || {}).name || sp.kind;
+      const seq = Number(String(sp.id || "").replace(/\D/g, "")) || 0;
+      const kindName = sp.kind === "station" && seq > 0 ? kindBase + " " + seq : kindBase;
       const lb = stopLabelSprite(nums, kindName);
-      lb.position.set(cw.x + bx, platform ? ROOF_RIDGE_Y + STOP_LABEL_SIZE * STOP_LABEL_BOX / 2 : 1.62, cw.z + bz);
+      lb.position.set(cw.x + bx, platform ? botY + STOP_LABEL_SIZE * STOP_LABEL_BOX / 2 : 1.62, cw.z + bz);
       lb.name = "stop-label";
       world.add(lb);
-      stopSprites.push({ sp: lb, kind: "label", anchorBottom: platform ? ROOF_RIDGE_Y : null });
+      stopSprites.push({ sp: lb, kind: "label", anchorBottom: platform ? botY : null });
     }
     if (ASSETS.tree) {
       for (const [x, z, s2] of [[3, 1, 1], [4, 1, 0.85], [6, 6, 0.95], [7, 7, 1], [8, 6, 0.9], [2, 4, 0.9], [6, 9, 1], [9, 4, 0.85]]) {
@@ -624,7 +663,7 @@
   }
   var tool = "view";
   var stopKind = "station";
-  var routeType = "freight";
+  var routeType = "passenger";
   var routeDraft = [];
   var routeMade = false;
   var dockBtns = [...document.querySelectorAll("#dock button")];
