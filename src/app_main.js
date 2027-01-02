@@ -612,7 +612,10 @@
       const kindBase = (STOP_KINDS[sp.kind] || {}).name || sp.kind;
       const seq = Number(String(sp.id || "").replace(/\D/g, "")) || 0;
       const kindName = sp.kind === "station" && seq > 0 ? kindBase + " " + seq : kindBase;
-      const lb = stopLabelSprite(nums, kindName);
+      const lvTag = (s.lv || 1) > 1 ? ` Lv.${s.lv}` : "";
+      const defL = STOP_KINDS[s.kind] || {};
+      const qTag = s.bufferCoal ? ` · 석탄${s.bufferCoal}` : (defL.paxDemand ? ` · ${defL.paxDemand}명` : "");
+      const lb = stopLabelSprite(nums, kindName + lvTag + qTag);
       lb.position.set(cw.x + bx, platform ? botY + STOP_LABEL_SIZE * STOP_LABEL_BOX / 2 : 1.62, cw.z + bz);
       lb.name = "stop-label";
       world.add(lb);
@@ -667,6 +670,117 @@
     el.classList.add("on");
     toastT = 1.8;
   }
+
+  var sfxOn = true;
+  var audioCtx = null;
+  function unlockAudio() {
+    if (!audioCtx && (window.AudioContext || window.webkitAudioContext)) {
+      try { audioCtx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) {}
+    }
+    if (audioCtx && audioCtx.state === "suspended") {
+      try { audioCtx.resume(); } catch (e) {}
+    }
+  }
+  window.addEventListener("pointerdown", unlockAudio, { once: true, passive: true });
+  function playSfx(kind) {
+    if (!sfxOn) return;
+    unlockAudio();
+    if (!audioCtx) return;
+    try {
+      const now = audioCtx.currentTime;
+      const tone = (f1, f2, dur, type, vol, delay) => {
+        const o = audioCtx.createOscillator();
+        const g = audioCtx.createGain();
+        o.type = type || "sine";
+        o.frequency.setValueAtTime(f1, now + (delay || 0));
+        if (f2) o.frequency.exponentialRampToValueAtTime(f2, now + (delay || 0) + dur);
+        g.gain.setValueAtTime(0.0001, now + (delay || 0));
+        g.gain.linearRampToValueAtTime(vol || 0.06, now + (delay || 0) + 0.015);
+        g.gain.exponentialRampToValueAtTime(0.0001, now + (delay || 0) + dur);
+        o.connect(g); g.connect(audioCtx.destination);
+        o.start(now + (delay || 0));
+        o.stop(now + (delay || 0) + dur + 0.02);
+      };
+      if (kind === "whistle") {
+        tone(520, 490, 0.22, "triangle", 0.05, 0);
+        tone(650, 620, 0.28, "triangle", 0.04, 0.06);
+      } else if (kind === "coin") {
+        tone(880, 1175, 0.12, "sine", 0.06, 0);
+        tone(1319, 1568, 0.18, "sine", 0.05, 0.08);
+      } else if (kind === "levelup") {
+        tone(523, 523, 0.12, "triangle", 0.06, 0);
+        tone(659, 659, 0.12, "triangle", 0.06, 0.1);
+        tone(784, 784, 0.14, "triangle", 0.07, 0.2);
+        tone(1047, 1047, 0.28, "triangle", 0.07, 0.32);
+      } else if (kind === "stall") {
+        tone(220, 165, 0.2, "sawtooth", 0.03, 0);
+      }
+    } catch (e) {}
+  }
+  const sfxBtn = document.getElementById("btnSfx");
+  if (sfxBtn) {
+    sfxBtn.addEventListener("click", () => {
+      sfxOn = !sfxOn;
+      sfxBtn.textContent = sfxOn ? "🔊" : "🔇";
+      toast(sfxOn ? "효과음 켜짐" : "효과음 꺼짐");
+    });
+  }
+  function spawnFloatPop(stopId, text, isLv) {
+    try {
+      const sp = st.stops && st.stops[stopId];
+      if (!sp) return;
+      const w = cellWorld(sp.x, sp.z);
+      const v = new Vector3(w.x, 0.85, w.z).project(cam);
+      const sx = (v.x * 0.5 + 0.5) * window.innerWidth;
+      const sy = (-v.y * 0.5 + 0.5) * window.innerHeight;
+      if (sx < -40 || sx > window.innerWidth + 40 || sy < -40 || sy > window.innerHeight + 40) return;
+      const el = document.createElement("div");
+      el.className = "float-pop" + (isLv ? " lv" : "");
+      el.textContent = text;
+      el.style.left = sx.toFixed(0) + "px";
+      el.style.top = sy.toFixed(0) + "px";
+      document.body.appendChild(el);
+      setTimeout(() => el.remove(), 1400);
+    } catch (e) {}
+  }
+  // Steam smoke particle pool (zero external assets)
+  var smokePuffs = [];
+  var smokeGeo = new SphereGeometry(0.06, 8, 6);
+  var smokeMatBase = new MeshStandardMaterial({ color: 0xf4f7fa, roughness: 1, transparent: true, opacity: 0.72, depthWrite: false });
+  var smokeAcc = 0;
+  function stepSmoke(dt) {
+    smokeAcc += dt;
+    if (smokeAcc >= 0.22 && st.trains.length && smokePuffs.length < 28) {
+      smokeAcc = 0;
+      for (const tr of st.trains) {
+        if (tr.stalled || tr.dwell > 0) continue;
+        const o = trainMeshes.get(tr.id);
+        if (!o || !o.loco) continue;
+        const m = new Mesh(smokeGeo, smokeMatBase.clone());
+        m.position.set(o.loco.position.x, o.loco.position.y + 0.42, o.loco.position.z);
+        scene.add(m);
+        smokePuffs.push({ mesh: m, age: 0, max: 1.15, vx: (Math.random() - 0.5) * 0.14, vz: (Math.random() - 0.5) * 0.14 });
+      }
+    }
+    for (let i = smokePuffs.length - 1; i >= 0; i--) {
+      const p = smokePuffs[i];
+      p.age += dt;
+      if (p.age >= p.max) {
+        scene.remove(p.mesh);
+        p.mesh.material.dispose();
+        smokePuffs.splice(i, 1);
+        continue;
+      }
+      const k = p.age / p.max;
+      p.mesh.position.y += dt * 0.42;
+      p.mesh.position.x += p.vx * dt;
+      p.mesh.position.z += p.vz * dt;
+      const sc = 0.7 + k * 2.1;
+      p.mesh.scale.setScalar(sc);
+      p.mesh.material.opacity = (1 - k) * 0.58;
+    }
+  }
+
   var tool = "view";
   var stopKind = "station";
   var routeType = "passenger";
@@ -1279,7 +1393,7 @@
       const rid = Object.keys(st.routes)[0];
       const r = dispatchTrain(st, rid);
       toast(r.ok ? "\uAE30\uCC28 \uD22C\uC785 \u2212" + r.cost : r.reason || "\uD22C\uC785\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4");
-      if (r.ok) setTool("view");
+      if (r.ok) { playSfx("whistle"); setTool("view"); }
     }
     rebuild();
   }
@@ -1290,15 +1404,28 @@
     frameDt = dt > 0 ? dt : 1 / 60;
     const ev = tick(st, dt);
     if (ev.length) {
-      if (ev.some((e) => e.type === "stall")) toast("\uC120\uB85C\uAC00 \uB04A\uACA8 \uAE30\uCC28\uAC00 \uBA48\uCDC4\uC2B5\uB2C8\uB2E4");
-      if (ev.some((e) => e.type === "waiting")) toast("\uC55E \uC5F4\uCC28\uAC00 \uC9C0\uB098\uAC08 \uB54C\uAE4C\uC9C0 \uAE30\uB2E4\uB9BD\uB2C8\uB2E4");
-      if (ev.some((e) => e.type === "unload")) {
-        const m = ev.find((e) => e.type === "unload");
-        toast("\uC11D\uD0C4 \uD558\uC5ED +" + m.money);
+      if (ev.some((e) => e.type === "stall")) {
+        toast("\uC120\uB85C\uAC00 \uB04A\uACA8 \uAE30\uCC28\uAC00 \uBA48\uCDC4\uC2B5\uB2C8\uB2E4");
+        playSfx("stall");
       }
-      if (ev.some((e) => e.type === "unload_pax")) {
-        const m = ev.find((e) => e.type === "unload_pax");
-        toast("\uC5EC\uAC1D \uC6B4\uC784 +" + m.money + " (" + m.pax + "\uBA85)");
+      if (ev.some((e) => e.type === "waiting")) toast("\uC55E \uC5F4\uCC28\uAC00 \uC9C0\uB098\uAC08 \uB54C\uAE4C\uC9C0 \uAE30\uB2E4\uB9BD\uB2C8\uB2E4");
+      for (const m of ev) {
+        if (m.type === "unload") {
+          toast("\uD654\uBB3C \uD558\uC5ED +" + m.money + "\uB0E5");
+          spawnFloatPop(m.stop, "+" + m.money + "\uB0E5", false);
+          playSfx("coin");
+        } else if (m.type === "unload_pax") {
+          toast("\uC5EC\uAC1D \uC6B4\uC784 +" + m.money + "\uB0E5 (" + m.pax + "\uBA85)");
+          spawnFloatPop(m.stop, "+" + m.money + "\uB0E5", false);
+          playSfx("coin");
+        } else if (m.type === "stop_levelup") {
+          toast("Lv." + m.lv + " \uC2B9\uACA9! \uBCF4\uB108\uC2A4 +" + m.bonus + "\uB0E5");
+          spawnFloatPop(m.stop, "Lv." + m.lv + " +" + m.bonus + "\uB0E5", true);
+          playSfx("levelup");
+        } else if (m.type === "milestone") {
+          toast(m.label + "! \uBCF4\uB108\uC2A4 +" + m.bonus + "\uB0E5");
+          playSfx("levelup");
+        }
       }
       if (ev.some((e) => e.type === "no_income")) {
         const m = ev.find((e) => e.type === "no_income");
@@ -1335,6 +1462,7 @@
       view.target.y = 0.35;
       applyView();
     }
+    stepSmoke(dt);
     autosave(now);
     if (toastT > 0) {
       toastT -= dt;
