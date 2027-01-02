@@ -35543,9 +35543,9 @@ function isEmptySave(st){
       const kindBase = (STOP_KINDS[sp.kind] || {}).name || sp.kind;
       const seq = Number(String(sp.id || "").replace(/\D/g, "")) || 0;
       const kindName = sp.kind === "station" && seq > 0 ? kindBase + " " + seq : kindBase;
-      const lvTag = (s.lv || 1) > 1 ? ` Lv.${s.lv}` : "";
-      const defL = STOP_KINDS[s.kind] || {};
-      const qTag = s.bufferCoal ? ` · 석탄${s.bufferCoal}` : (defL.paxDemand ? ` · ${defL.paxDemand}명` : "");
+      const lvTag = (sp.lv || 1) > 1 ? ` Lv.${sp.lv}` : "";
+      const defL = STOP_KINDS[sp.kind] || {};
+      const qTag = sp.bufferCoal ? ` · 석탄${sp.bufferCoal}` : (defL.paxDemand ? ` · ${defL.paxDemand}명` : "");
       const lb = stopLabelSprite(nums, kindName + lvTag + qTag);
       lb.position.set(cw.x + bx, platform ? botY + STOP_LABEL_SIZE * STOP_LABEL_BOX / 2 : 1.62, cw.z + bz);
       lb.name = "stop-label";
