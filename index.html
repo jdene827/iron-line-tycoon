@@ -55,6 +55,32 @@
   body:has(#toolbar.on) #toast { bottom:134px; }   /* 도구 서브 칩과 겹치지 않게 (피클 #3690) */
   #ghost { position:fixed; inset:0; pointer-events:none; }
   body.clean #hud, body.clean #dock, body.clean #toast { display:none; }
+
+  /* M3 floating income popups */
+  .float-pop {
+    position: fixed;
+    z-index: 40;
+    pointer-events: none;
+    font: 700 14px/1.2 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    color: #fff6c2;
+    text-shadow: 0 2px 6px rgba(0,0,0,.65);
+    padding: 3px 8px;
+    border-radius: 999px;
+    background: rgba(24, 92, 52, .85);
+    border: 1px solid rgba(255, 232, 130, .65);
+    transform: translate(-50%, -50%);
+    animation: floatPopUp 1.35s ease-out forwards;
+  }
+  .float-pop.lv {
+    background: rgba(155, 89, 10, .92);
+    color: #fff8db;
+    font-size: 15px;
+  }
+  @keyframes floatPopUp {
+    0% { opacity: 0; transform: translate(-50%, -30%) scale(.82); }
+    15% { opacity: 1; transform: translate(-50%, -70%) scale(1.06); }
+    100% { opacity: 0; transform: translate(-50%, -175%) scale(.96); }
+  }
 </style>
 </head>
 <body>
@@ -65,7 +91,8 @@
   <div class="item"><span class="k">일자</span><span class="v" id="day">1</span></div>
   <div class="item"><span class="k">기관차</span><span class="v" id="locos">0</span></div>
   <div class="grow"></div>
-  <button id="btnFollow">추적</button>
+  <button id="btnSfx" type="button" title="효과음">🔊</button>
+    <button id="btnFollow">추적</button>
   <button id="btnReset" class="dev">새 게임</button>
   <button id="btnSave" class="dev hide-narrow">저장</button>
   <button id="btnExport" class="dev hide-narrow">내보내기</button>
@@ -34482,6 +34509,24 @@ function routeCanEarn(st, route){
   });
 }
 
+
+function checkMilestone(st, events){
+  const goals = [
+    { n: 5, bonus: 250, label: '수송 5회 달성' },
+    { n: 12, bonus: 400, label: '수송 12회 달성' },
+    { n: 25, bonus: 700, label: '수송 25회 달성' },
+  ];
+  st.milestones = st.milestones || {};
+  for (const g of goals){
+    if (st.deliveries >= g.n && !st.milestones[g.n]){
+      st.milestones[g.n] = true;
+      st.money += g.bonus;
+      st.incomeTotal = (st.incomeTotal || 0) + g.bonus;
+      events.push({ type:'milestone', n:g.n, bonus:g.bonus, label:g.label });
+    }
+  }
+}
+
 function handleStop(st, tr, stop, events){
   const route = st.routes[tr.routeId];
   const def = STOP_KINDS[stop.kind];
@@ -34494,14 +34539,27 @@ function handleStop(st, tr, stop, events){
   if (route.type === 'freight'){
     let earned = 0;
     if (tr.cargo && def.accepts.includes(tr.cargo)){
-      earned += REWARD[tr.cargo] || 0;
+      const lvMult = (stop.lv || 1) >= 3 ? 1.75 : ((stop.lv || 1) === 2 ? 1.35 : 1);
+      earned += Math.round((REWARD[tr.cargo] || 0) * lvMult);
       st.money += earned;
+      st.incomeTotal = (st.incomeTotal || 0) + earned;
       st.deliveries += 1;
       tr.deliveries += 1;
       if (def.requiresInput && tr.cargo === 'coal'){
         stop.bufferCoal = (stop.bufferCoal || 0) + 1;
       }
+      stop.xp = (stop.xp || 0) + 1;
+      const oldLv = stop.lv || 1;
+      const newLv = stop.xp >= 8 ? 3 : (stop.xp >= 3 ? 2 : 1);
+      if (newLv > oldLv){
+        stop.lv = newLv;
+        const bonus = newLv === 2 ? 80 : 160;
+        st.money += bonus;
+        st.incomeTotal += bonus;
+        events.push({ type:'stop_levelup', stop:stop.id, kind:stop.kind, lv:newLv, bonus });
+      }
       events.push({ type:'unload', train:tr.id, cargo:tr.cargo, money:earned, stop:stop.id });
+      checkMilestone(st, events);
       tr.cargo = null;
     }
     if (!tr.cargo && def.produces && (!def.requiresInput || (stop.bufferCoal || 0) > 0)){
@@ -34518,11 +34576,24 @@ function handleStop(st, tr, stop, events){
         const d = Math.hypot(stop.x - tr.paxFrom[0], stop.z - tr.paxFrom[1]);
         unitFare = Math.max(4, Math.round(PAX_FARE * (0.4 + d * 0.2)));
       }
-      earned = tr.pax * unitFare;
+      const lvMult = (stop.lv || 1) >= 3 ? 1.75 : ((stop.lv || 1) === 2 ? 1.35 : 1);
+      earned = Math.round(tr.pax * unitFare * lvMult);
       st.money += earned;
+      st.incomeTotal = (st.incomeTotal || 0) + earned;
       st.paxTotal += tr.pax;
       st.deliveries += 1;
+      stop.xp = (stop.xp || 0) + 1;
+      const oldLv = stop.lv || 1;
+      const newLv = stop.xp >= 8 ? 3 : (stop.xp >= 3 ? 2 : 1);
+      if (newLv > oldLv){
+        stop.lv = newLv;
+        const bonus = newLv === 2 ? 80 : 160;
+        st.money += bonus;
+        st.incomeTotal += bonus;
+        events.push({ type:'stop_levelup', stop:stop.id, kind:stop.kind, lv:newLv, bonus });
+      }
       events.push({ type:'unload_pax', train:tr.id, pax:tr.pax, money:earned, stop:stop.id });
+      checkMilestone(st, events);
       tr.pax = 0;
       tr.paxFrom = null;
     }
@@ -34574,8 +34645,13 @@ function tick(st, dt){
         if (r && cur && cur.kind === 'track'){
           const next = routeLoopPath(st, r, [tr.x, tr.z]);
           if (next && next.length){
-            tr.path = next;
-            tr.stalled = false;
+            while (next.length && next[0][0] === tr.x && next[0][1] === tr.z) next.shift();
+            if (next.length){
+              tr.path = next;
+              tr.dir = null;
+              tr.t = 0;
+              tr.stalled = false;
+            }
           }
         }
       }
@@ -34606,7 +34682,9 @@ function tick(st, dt){
       const cameFrom2 = tr.hist && tr.hist[0] ? tr.hist[0].split(',').map(Number) : null;
       const reroute = route2 ? routeLoopPath(st, route2, [tr.x, tr.z], cameFrom2) : null;
       if (reroute && reroute.length){
+        while (reroute.length && reroute[0][0] === tr.x && reroute[0][1] === tr.z) reroute.shift();
         tr.path = reroute;
+        tr.dir = null;
       } else {
         tr.path = [];
         tr.stalled = true;
@@ -35465,7 +35543,10 @@ function isEmptySave(st){
       const kindBase = (STOP_KINDS[sp.kind] || {}).name || sp.kind;
       const seq = Number(String(sp.id || "").replace(/\D/g, "")) || 0;
       const kindName = sp.kind === "station" && seq > 0 ? kindBase + " " + seq : kindBase;
-      const lb = stopLabelSprite(nums, kindName);
+      const lvTag = (s.lv || 1) > 1 ? ` Lv.${s.lv}` : "";
+      const defL = STOP_KINDS[s.kind] || {};
+      const qTag = s.bufferCoal ? ` · 석탄${s.bufferCoal}` : (defL.paxDemand ? ` · ${defL.paxDemand}명` : "");
+      const lb = stopLabelSprite(nums, kindName + lvTag + qTag);
       lb.position.set(cw.x + bx, platform ? botY + STOP_LABEL_SIZE * STOP_LABEL_BOX / 2 : 1.62, cw.z + bz);
       lb.name = "stop-label";
       world.add(lb);
@@ -35520,6 +35601,117 @@ function isEmptySave(st){
     el.classList.add("on");
     toastT = 1.8;
   }
+
+  var sfxOn = true;
+  var audioCtx = null;
+  function unlockAudio() {
+    if (!audioCtx && (window.AudioContext || window.webkitAudioContext)) {
+      try { audioCtx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) {}
+    }
+    if (audioCtx && audioCtx.state === "suspended") {
+      try { audioCtx.resume(); } catch (e) {}
+    }
+  }
+  window.addEventListener("pointerdown", unlockAudio, { once: true, passive: true });
+  function playSfx(kind) {
+    if (!sfxOn) return;
+    unlockAudio();
+    if (!audioCtx) return;
+    try {
+      const now = audioCtx.currentTime;
+      const tone = (f1, f2, dur, type, vol, delay) => {
+        const o = audioCtx.createOscillator();
+        const g = audioCtx.createGain();
+        o.type = type || "sine";
+        o.frequency.setValueAtTime(f1, now + (delay || 0));
+        if (f2) o.frequency.exponentialRampToValueAtTime(f2, now + (delay || 0) + dur);
+        g.gain.setValueAtTime(0.0001, now + (delay || 0));
+        g.gain.linearRampToValueAtTime(vol || 0.06, now + (delay || 0) + 0.015);
+        g.gain.exponentialRampToValueAtTime(0.0001, now + (delay || 0) + dur);
+        o.connect(g); g.connect(audioCtx.destination);
+        o.start(now + (delay || 0));
+        o.stop(now + (delay || 0) + dur + 0.02);
+      };
+      if (kind === "whistle") {
+        tone(520, 490, 0.22, "triangle", 0.05, 0);
+        tone(650, 620, 0.28, "triangle", 0.04, 0.06);
+      } else if (kind === "coin") {
+        tone(880, 1175, 0.12, "sine", 0.06, 0);
+        tone(1319, 1568, 0.18, "sine", 0.05, 0.08);
+      } else if (kind === "levelup") {
+        tone(523, 523, 0.12, "triangle", 0.06, 0);
+        tone(659, 659, 0.12, "triangle", 0.06, 0.1);
+        tone(784, 784, 0.14, "triangle", 0.07, 0.2);
+        tone(1047, 1047, 0.28, "triangle", 0.07, 0.32);
+      } else if (kind === "stall") {
+        tone(220, 165, 0.2, "sawtooth", 0.03, 0);
+      }
+    } catch (e) {}
+  }
+  const sfxBtn = document.getElementById("btnSfx");
+  if (sfxBtn) {
+    sfxBtn.addEventListener("click", () => {
+      sfxOn = !sfxOn;
+      sfxBtn.textContent = sfxOn ? "🔊" : "🔇";
+      toast(sfxOn ? "효과음 켜짐" : "효과음 꺼짐");
+    });
+  }
+  function spawnFloatPop(stopId, text, isLv) {
+    try {
+      const sp = st.stops && st.stops[stopId];
+      if (!sp) return;
+      const w = cellWorld(sp.x, sp.z);
+      const v = new Vector3(w.x, 0.85, w.z).project(cam);
+      const sx = (v.x * 0.5 + 0.5) * window.innerWidth;
+      const sy = (-v.y * 0.5 + 0.5) * window.innerHeight;
+      if (sx < -40 || sx > window.innerWidth + 40 || sy < -40 || sy > window.innerHeight + 40) return;
+      const el = document.createElement("div");
+      el.className = "float-pop" + (isLv ? " lv" : "");
+      el.textContent = text;
+      el.style.left = sx.toFixed(0) + "px";
+      el.style.top = sy.toFixed(0) + "px";
+      document.body.appendChild(el);
+      setTimeout(() => el.remove(), 1400);
+    } catch (e) {}
+  }
+  // Steam smoke particle pool (zero external assets)
+  var smokePuffs = [];
+  var smokeGeo = new SphereGeometry(0.06, 8, 6);
+  var smokeMatBase = new MeshStandardMaterial({ color: 0xf4f7fa, roughness: 1, transparent: true, opacity: 0.72, depthWrite: false });
+  var smokeAcc = 0;
+  function stepSmoke(dt) {
+    smokeAcc += dt;
+    if (smokeAcc >= 0.22 && st.trains.length && smokePuffs.length < 28) {
+      smokeAcc = 0;
+      for (const tr of st.trains) {
+        if (tr.stalled || tr.dwell > 0) continue;
+        const o = trainMeshes.get(tr.id);
+        if (!o || !o.loco) continue;
+        const m = new Mesh(smokeGeo, smokeMatBase.clone());
+        m.position.set(o.loco.position.x, o.loco.position.y + 0.42, o.loco.position.z);
+        scene.add(m);
+        smokePuffs.push({ mesh: m, age: 0, max: 1.15, vx: (Math.random() - 0.5) * 0.14, vz: (Math.random() - 0.5) * 0.14 });
+      }
+    }
+    for (let i = smokePuffs.length - 1; i >= 0; i--) {
+      const p = smokePuffs[i];
+      p.age += dt;
+      if (p.age >= p.max) {
+        scene.remove(p.mesh);
+        p.mesh.material.dispose();
+        smokePuffs.splice(i, 1);
+        continue;
+      }
+      const k = p.age / p.max;
+      p.mesh.position.y += dt * 0.42;
+      p.mesh.position.x += p.vx * dt;
+      p.mesh.position.z += p.vz * dt;
+      const sc = 0.7 + k * 2.1;
+      p.mesh.scale.setScalar(sc);
+      p.mesh.material.opacity = (1 - k) * 0.58;
+    }
+  }
+
   var tool = "view";
   var stopKind = "station";
   var routeType = "passenger";
@@ -36132,7 +36324,7 @@ function isEmptySave(st){
       const rid = Object.keys(st.routes)[0];
       const r = dispatchTrain(st, rid);
       toast(r.ok ? "\uAE30\uCC28 \uD22C\uC785 \u2212" + r.cost : r.reason || "\uD22C\uC785\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4");
-      if (r.ok) setTool("view");
+      if (r.ok) { playSfx("whistle"); setTool("view"); }
     }
     rebuild();
   }
@@ -36143,15 +36335,28 @@ function isEmptySave(st){
     frameDt = dt > 0 ? dt : 1 / 60;
     const ev = tick(st, dt);
     if (ev.length) {
-      if (ev.some((e) => e.type === "stall")) toast("\uC120\uB85C\uAC00 \uB04A\uACA8 \uAE30\uCC28\uAC00 \uBA48\uCDC4\uC2B5\uB2C8\uB2E4");
-      if (ev.some((e) => e.type === "waiting")) toast("\uC55E \uC5F4\uCC28\uAC00 \uC9C0\uB098\uAC08 \uB54C\uAE4C\uC9C0 \uAE30\uB2E4\uB9BD\uB2C8\uB2E4");
-      if (ev.some((e) => e.type === "unload")) {
-        const m = ev.find((e) => e.type === "unload");
-        toast("\uC11D\uD0C4 \uD558\uC5ED +" + m.money);
+      if (ev.some((e) => e.type === "stall")) {
+        toast("\uC120\uB85C\uAC00 \uB04A\uACA8 \uAE30\uCC28\uAC00 \uBA48\uCDC4\uC2B5\uB2C8\uB2E4");
+        playSfx("stall");
       }
-      if (ev.some((e) => e.type === "unload_pax")) {
-        const m = ev.find((e) => e.type === "unload_pax");
-        toast("\uC5EC\uAC1D \uC6B4\uC784 +" + m.money + " (" + m.pax + "\uBA85)");
+      if (ev.some((e) => e.type === "waiting")) toast("\uC55E \uC5F4\uCC28\uAC00 \uC9C0\uB098\uAC08 \uB54C\uAE4C\uC9C0 \uAE30\uB2E4\uB9BD\uB2C8\uB2E4");
+      for (const m of ev) {
+        if (m.type === "unload") {
+          toast("\uD654\uBB3C \uD558\uC5ED +" + m.money + "\uB0E5");
+          spawnFloatPop(m.stop, "+" + m.money + "\uB0E5", false);
+          playSfx("coin");
+        } else if (m.type === "unload_pax") {
+          toast("\uC5EC\uAC1D \uC6B4\uC784 +" + m.money + "\uB0E5 (" + m.pax + "\uBA85)");
+          spawnFloatPop(m.stop, "+" + m.money + "\uB0E5", false);
+          playSfx("coin");
+        } else if (m.type === "stop_levelup") {
+          toast("Lv." + m.lv + " \uC2B9\uACA9! \uBCF4\uB108\uC2A4 +" + m.bonus + "\uB0E5");
+          spawnFloatPop(m.stop, "Lv." + m.lv + " +" + m.bonus + "\uB0E5", true);
+          playSfx("levelup");
+        } else if (m.type === "milestone") {
+          toast(m.label + "! \uBCF4\uB108\uC2A4 +" + m.bonus + "\uB0E5");
+          playSfx("levelup");
+        }
       }
       if (ev.some((e) => e.type === "no_income")) {
         const m = ev.find((e) => e.type === "no_income");
@@ -36188,6 +36393,7 @@ function isEmptySave(st){
       view.target.y = 0.35;
       applyView();
     }
+    stepSmoke(dt);
     autosave(now);
     if (toastT > 0) {
       toastT -= dt;

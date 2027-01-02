@@ -909,6 +909,24 @@ function routeCanEarn(st, route){
   });
 }
 
+
+function checkMilestone(st, events){
+  const goals = [
+    { n: 5, bonus: 250, label: '수송 5회 달성' },
+    { n: 12, bonus: 400, label: '수송 12회 달성' },
+    { n: 25, bonus: 700, label: '수송 25회 달성' },
+  ];
+  st.milestones = st.milestones || {};
+  for (const g of goals){
+    if (st.deliveries >= g.n && !st.milestones[g.n]){
+      st.milestones[g.n] = true;
+      st.money += g.bonus;
+      st.incomeTotal = (st.incomeTotal || 0) + g.bonus;
+      events.push({ type:'milestone', n:g.n, bonus:g.bonus, label:g.label });
+    }
+  }
+}
+
 function handleStop(st, tr, stop, events){
   const route = st.routes[tr.routeId];
   const def = STOP_KINDS[stop.kind];
@@ -921,14 +939,27 @@ function handleStop(st, tr, stop, events){
   if (route.type === 'freight'){
     let earned = 0;
     if (tr.cargo && def.accepts.includes(tr.cargo)){
-      earned += REWARD[tr.cargo] || 0;
+      const lvMult = (stop.lv || 1) >= 3 ? 1.75 : ((stop.lv || 1) === 2 ? 1.35 : 1);
+      earned += Math.round((REWARD[tr.cargo] || 0) * lvMult);
       st.money += earned;
+      st.incomeTotal = (st.incomeTotal || 0) + earned;
       st.deliveries += 1;
       tr.deliveries += 1;
       if (def.requiresInput && tr.cargo === 'coal'){
         stop.bufferCoal = (stop.bufferCoal || 0) + 1;
       }
+      stop.xp = (stop.xp || 0) + 1;
+      const oldLv = stop.lv || 1;
+      const newLv = stop.xp >= 8 ? 3 : (stop.xp >= 3 ? 2 : 1);
+      if (newLv > oldLv){
+        stop.lv = newLv;
+        const bonus = newLv === 2 ? 80 : 160;
+        st.money += bonus;
+        st.incomeTotal += bonus;
+        events.push({ type:'stop_levelup', stop:stop.id, kind:stop.kind, lv:newLv, bonus });
+      }
       events.push({ type:'unload', train:tr.id, cargo:tr.cargo, money:earned, stop:stop.id });
+      checkMilestone(st, events);
       tr.cargo = null;
     }
     if (!tr.cargo && def.produces && (!def.requiresInput || (stop.bufferCoal || 0) > 0)){
@@ -945,11 +976,24 @@ function handleStop(st, tr, stop, events){
         const d = Math.hypot(stop.x - tr.paxFrom[0], stop.z - tr.paxFrom[1]);
         unitFare = Math.max(4, Math.round(PAX_FARE * (0.4 + d * 0.2)));
       }
-      earned = tr.pax * unitFare;
+      const lvMult = (stop.lv || 1) >= 3 ? 1.75 : ((stop.lv || 1) === 2 ? 1.35 : 1);
+      earned = Math.round(tr.pax * unitFare * lvMult);
       st.money += earned;
+      st.incomeTotal = (st.incomeTotal || 0) + earned;
       st.paxTotal += tr.pax;
       st.deliveries += 1;
+      stop.xp = (stop.xp || 0) + 1;
+      const oldLv = stop.lv || 1;
+      const newLv = stop.xp >= 8 ? 3 : (stop.xp >= 3 ? 2 : 1);
+      if (newLv > oldLv){
+        stop.lv = newLv;
+        const bonus = newLv === 2 ? 80 : 160;
+        st.money += bonus;
+        st.incomeTotal += bonus;
+        events.push({ type:'stop_levelup', stop:stop.id, kind:stop.kind, lv:newLv, bonus });
+      }
       events.push({ type:'unload_pax', train:tr.id, pax:tr.pax, money:earned, stop:stop.id });
+      checkMilestone(st, events);
       tr.pax = 0;
       tr.paxFrom = null;
     }
@@ -1001,8 +1045,13 @@ export function tick(st, dt){
         if (r && cur && cur.kind === 'track'){
           const next = routeLoopPath(st, r, [tr.x, tr.z]);
           if (next && next.length){
-            tr.path = next;
-            tr.stalled = false;
+            while (next.length && next[0][0] === tr.x && next[0][1] === tr.z) next.shift();
+            if (next.length){
+              tr.path = next;
+              tr.dir = null;
+              tr.t = 0;
+              tr.stalled = false;
+            }
           }
         }
       }
@@ -1033,7 +1082,9 @@ export function tick(st, dt){
       const cameFrom2 = tr.hist && tr.hist[0] ? tr.hist[0].split(',').map(Number) : null;
       const reroute = route2 ? routeLoopPath(st, route2, [tr.x, tr.z], cameFrom2) : null;
       if (reroute && reroute.length){
+        while (reroute.length && reroute[0][0] === tr.x && reroute[0][1] === tr.z) reroute.shift();
         tr.path = reroute;
+        tr.dir = null;
       } else {
         tr.path = [];
         tr.stalled = true;
