@@ -436,7 +436,7 @@
   var OPP8 = { E: "W", W: "E", N: "S", S: "N", NE: "SW", SW: "NE", NW: "SE", SE: "NW" };
   /* Issue #4 — 기차 몸체(기관차·화차)를 부드럽게 회전시킨다.
      회전 목표는 '다음 칸 중심'이 아니라 레일 접선(trainHeading)이고,
-     화차 위치는 기차가 지나온 자취(trail) 0.78칸 뒤, 방향은 화차→기관차 방향이다.
+     화차 위치는 기차가 지나온 자취(trail) 0.78칸 뒤, 방향은 그 자리의 레일 접선(wp.ang)을 따른다.
      두 윤곽 모두 approachAngle 로 최단 차이 + 프레임 독립 보간 + 최대 각속도 제한을 거친다. */
   var frameDt = 1 / 60;
   function wagonPose(tr, w) {
@@ -444,9 +444,7 @@
     const dx = Math.sin(th), dz = Math.cos(th);
     const fallback = { x: w.x - dx * WAGON_GAP, z: w.z - dz * WAGON_GAP, ang: th };
     const wp = trailPoint(tr.id, WAGON_GAP, fallback);
-    let ang = Math.atan2(w.x - wp.x, w.z - wp.z);
-    const gapNow = Math.hypot(w.x - wp.x, w.z - wp.z);
-    if (!isFinite(ang) || gapNow < 1e-6) ang = isFinite(wp.ang) ? wp.ang : th;
+    const ang = isFinite(wp.ang) ? wp.ang : th;
     return { x: wp.x, z: wp.z, ang };
   }
   function placeTrainBodies(tr, dt) {
@@ -1022,6 +1020,10 @@
     view.yaw = ((view.yaw + deg) % 360 + 360) % 360;
     applyView();
   }
+  function tiltBy(deg) {
+    view.pitch = MathUtils.clamp(view.pitch + deg, 18, 72);
+    applyView();
+  }
   canvas.addEventListener("pointerdown", (ev) => {
     if (canvas.setPointerCapture) {
       try {
@@ -1066,7 +1068,6 @@
       const ang = Math.atan2(b.y - a.y, b.x - a.x);
       const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
       if (d > 1) zoomBy(gesture.d / d);
-      rotateBy((ang - gesture.ang) * 180 / Math.PI);
       panBy(mx - gesture.mx, my - gesture.my);
       gesture.d = d;
       gesture.ang = ang;
@@ -1087,8 +1088,8 @@
       const dx = ev.clientX - gesture.x, dy = ev.clientY - gesture.y;
       gesture.x = ev.clientX;
       gesture.y = ev.clientY;
-      if (Math.abs(dx) >= Math.abs(dy)) rotateBy(-dx * 0.35);
-      else panBy(0, dy);
+      rotateBy(-dx * 0.35);
+      tiltBy(dy * 0.25);
     }
   });
   function endDrag() {
