@@ -415,14 +415,25 @@ export function stationSideBlocked(st, x, z){
 /* 선로가 바뀌었거나 철거됐을 때 영향받는 열차의 경로를 즉시 재계산하거나 세운다 */
 function recheckTrainsAfterTrackChange(st, cx, cz){
   for (const tr of st.trains || []){
+    const route = st.routes && st.routes[tr.routeId];
+    if (tr.stalled){
+      const next = route ? resumeRoutePath(st, route, [tr.x, tr.z]) : null;
+      if (next && next.length){
+        tr.path = next;
+        tr.dir = null;
+        tr.t = 0;
+        tr.stalled = false;
+        tr._retryT = 0;
+      }
+      continue;
+    }
     if (!Array.isArray(tr.path) || !tr.path.length) continue;
     const hit = tr.path.some((p) => p[0] === cx && p[1] === cz);
     if (!hit) continue;
-    const route = st.routes && st.routes[tr.routeId];
-    const cameFrom = tr.hist && tr.hist[0] ? tr.hist[0].split(',').map(Number) : null;
-    const next = route ? routeLoopPath(st, route, [tr.x, tr.z], cameFrom) : null;
+    const next = route ? resumeRoutePath(st, route, [tr.x, tr.z]) : null;
     if (next && next.length){
       tr.path = next;
+      tr.dir = null;
     } else {
       tr.path = [];
       tr.stalled = true;
@@ -440,7 +451,7 @@ export function placeTrack(st, x, z, piece, rot){
   if (st.money < COST.track && !cur) return { ok:false, reason:'자금 부족' };
   if (!cur) st.money -= COST.track;
   st.cells[key(x,z)] = { kind:'track', piece, rot };
-  if (cur) recheckTrainsAfterTrackChange(st, x, z);
+  recheckTrainsAfterTrackChange(st, x, z);
   return { ok:true, cost: cur ? 0 : COST.track };
 }
 
@@ -706,6 +717,31 @@ export function routeLoopPath(st, route, fromCell, avoidCell){
     prevEnd = leg[leg.length - 1];
   }
   return path;
+}
+
+/* 선로 중간에 멈춘 열차가 현재 칸에서 실제로 1칸씩 이어지는 경로를 돌려준다 */
+function resumeRoutePath(st, route, fromCell){
+  if (!route || !fromCell) return null;
+  const cells = route.stops.map(id => { const s = st.stops[id]; return s ? [s.x, s.z] : null; }).filter(Boolean);
+  if (cells.length < 2) return null;
+  const onStop = cells.some((c) => c[0] === fromCell[0] && c[1] === fromCell[1]);
+  if (onStop){
+    const loop = routeLoopPath(st, route, fromCell);
+    return (loop && loop.length) ? loop : null;
+  }
+  let bestToStop = null;
+  let bestStop = null;
+  for (const c of cells){
+    const leg = findPath(st, fromCell, c);
+    if (leg && leg.length >= 2 && (!bestToStop || leg.length < bestToStop.length)){
+      bestToStop = leg;
+      bestStop = c;
+    }
+  }
+  if (!bestToStop || !bestStop) return null;
+  const tail = routeLoopPath(st, route, bestStop);
+  const path = bestToStop.slice(1).concat(tail || []);
+  return path.length ? path : null;
 }
 
 /* ---------- 기차 ---------- */
@@ -1038,20 +1074,17 @@ export function tick(st, dt){
   for (const tr of st.trains){
     if (tr.stalled){
       tr._retryT = (tr._retryT || 0) + dt;
-      if (tr._retryT >= 0.8){
+      if (tr._retryT >= 0.5){
         tr._retryT = 0;
         const r = st.routes && st.routes[tr.routeId];
         const cur = cellAt(st, tr.x, tr.z);
         if (r && cur && cur.kind === 'track'){
-          const next = routeLoopPath(st, r, [tr.x, tr.z]);
+          const next = resumeRoutePath(st, r, [tr.x, tr.z]);
           if (next && next.length){
-            while (next.length && next[0][0] === tr.x && next[0][1] === tr.z) next.shift();
-            if (next.length){
-              tr.path = next;
-              tr.dir = null;
-              tr.t = 0;
-              tr.stalled = false;
-            }
+            tr.path = next;
+            tr.dir = null;
+            tr.t = 0;
+            tr.stalled = false;
           }
         }
       }
@@ -1065,8 +1098,7 @@ export function tick(st, dt){
     if (!tr.path.length){
       const route = st.routes[tr.routeId];
       if (!route){ tr.stalled = true; events.push({ type:'stall', train:tr.id }); continue; }
-      const cameFrom = tr.hist && tr.hist[0] ? tr.hist[0].split(',').map(Number) : null;
-      const next = routeLoopPath(st, route, [tr.x, tr.z], cameFrom);
+      const next = resumeRoutePath(st, route, [tr.x, tr.z]);
       if (!next || !next.length){ tr.stalled = true; events.push({ type:'stall', train:tr.id }); continue; }
       tr.path = next;
       tr.dir = [Math.sign(next[0][0]-tr.x), Math.sign(next[0][1]-tr.z)];
@@ -1079,10 +1111,8 @@ export function tick(st, dt){
       ? cellPorts(tr, nx, nz, st) : null;
     if (!curCell || !nextCell || curCell.kind !== 'track' || nextCell.kind !== 'track' || !cpCheck || !cpCheck.entryPort || !cpCheck.exitPort){
       const route2 = st.routes[tr.routeId];
-      const cameFrom2 = tr.hist && tr.hist[0] ? tr.hist[0].split(',').map(Number) : null;
-      const reroute = route2 ? routeLoopPath(st, route2, [tr.x, tr.z], cameFrom2) : null;
+      const reroute = route2 ? resumeRoutePath(st, route2, [tr.x, tr.z]) : null;
       if (reroute && reroute.length){
-        while (reroute.length && reroute[0][0] === tr.x && reroute[0][1] === tr.z) reroute.shift();
         tr.path = reroute;
         tr.dir = null;
       } else {
