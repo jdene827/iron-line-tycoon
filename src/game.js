@@ -311,6 +311,9 @@ export function cellPorts(tr, nx, nz, st){
     const ps = piecePorts(cell.piece, cell.rot);
     if (ps && ps.length === 2 && ps.indexOf(exitPort) >= 0 && ps.indexOf(entryPort) < 0){
       entryPort = ps[0] === exitPort ? ps[1] : ps[0];
+    } else if (ps && ps.indexOf(exitPort) < 0){
+      // 현재 조각에 없는 방향으로는 절대 나가지 못한다 (선로 없는 곳 주행 원천 차단)
+      return { entryPort: null, exitPort: null };
     }
   }
   return { entryPort, exitPort };
