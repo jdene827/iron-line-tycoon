@@ -305,8 +305,18 @@ export function cellPorts(tr, nx, nz, st){
   }
   if (!entryPort || !exitPort) return { entryPort: entryPort || (exitPort ? OPP[exitPort] : null), exitPort };
   if (entryPort === exitPort){
-    // 정류장(종점) 회차는 허용, 일반 선로 끊김에서는 유턴하지 않고 정지한다
-    if (st && !stopAt(st, tr.x, tr.z)) return { entryPort: null, exitPort: null };
+    // 실제 선로가 앞/뒤로 이어진 정류장 회차 또는 단일 연결 막다른 칸 판정
+    if (st){
+      const curCell = cellAt(st, tr.x, tr.z);
+      const nbPorts = curCell ? (piecePorts(curCell.piece, curCell.rot) || []) : [];
+      const isDeadEnd = nbPorts.length === 1 || !nbPorts.some((p) => {
+        if (p === exitPort) return false;
+        const d = STEP[p];
+        const nb = d && cellAt(st, tr.x + d[0], tr.z + d[1]);
+        return nb && nb.kind === 'track' && (piecePorts(nb.piece, nb.rot) || []).includes(OPP[p]);
+      });
+      if (isDeadEnd && !stopAt(st, tr.x, tr.z)) return { entryPort: null, exitPort: null };
+    }
     return { entryPort, exitPort, reverse: true };
   }
   /* 조각이 2포트면 그 조각이 진실이다 — 출발 직후처럼 dir 이 "나갈 방향"일 때도 맞는다 (v21 ③) */
@@ -316,8 +326,11 @@ export function cellPorts(tr, nx, nz, st){
     if (ps && ps.length === 2 && ps.indexOf(exitPort) >= 0 && ps.indexOf(entryPort) < 0){
       entryPort = ps[0] === exitPort ? ps[1] : ps[0];
     } else if (ps && ps.indexOf(exitPort) < 0){
-      // 현재 조각에 없는 방향으로는 절대 나가지 못한다 (선로 없는 곳 주행 원천 차단)
-      return { entryPort: null, exitPort: null };
+      // 현재 조각에 없는 방향이라도 실제로 이웃 칸에 선로가 있고 서로 맞물려 있지 않으면 정지
+      const nb = cellAt(st, nx, nz);
+      if (!nb || nb.kind !== 'track') return { entryPort: null, exitPort: null };
+      const np = piecePorts(nb.piece, nb.rot) || [];
+      if (!np.includes(OPP[exitPort])) return { entryPort: null, exitPort: null };
     }
   }
   return { entryPort, exitPort };
@@ -979,7 +992,22 @@ export function tick(st, dt){
     if (!blockOwner.has(bk)) blockOwner.set(bk, tr.id);
   }
   for (const tr of st.trains){
-    if (tr.stalled) continue;
+    if (tr.stalled){
+      tr._retryT = (tr._retryT || 0) + dt;
+      if (tr._retryT >= 0.8){
+        tr._retryT = 0;
+        const r = st.routes && st.routes[tr.routeId];
+        const cur = cellAt(st, tr.x, tr.z);
+        if (r && cur && cur.kind === 'track'){
+          const next = routeLoopPath(st, r, [tr.x, tr.z]);
+          if (next && next.length){
+            tr.path = next;
+            tr.stalled = false;
+          }
+        }
+      }
+      if (tr.stalled) continue;
+    }
     if (tr.dwell > 0){
       tr.dwell -= dt;
       if (tr.dwell > 0) continue;
