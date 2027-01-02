@@ -33877,7 +33877,11 @@ function cellPorts(tr, nx, nz, st){
     if (back) entryPort = OPP[back];
   }
   if (!entryPort || !exitPort) return { entryPort: entryPort || (exitPort ? OPP[exitPort] : null), exitPort };
-  if (entryPort === exitPort) return { entryPort, exitPort, reverse: true };   // 선로 끝 회차
+  if (entryPort === exitPort){
+    // 정류장(종점) 회차는 허용, 일반 선로 끊김에서는 유턴하지 않고 정지한다
+    if (st && !stopAt(st, tr.x, tr.z)) return { entryPort: null, exitPort: null };
+    return { entryPort, exitPort, reverse: true };
+  }
   /* 조각이 2포트면 그 조각이 진실이다 — 출발 직후처럼 dir 이 "나갈 방향"일 때도 맞는다 (v21 ③) */
   const cell = (st && st.cells) ? st.cells[key(tr.x, tr.z)] : null;
   if (cell && PIECES[cell.piece]){
@@ -34250,8 +34254,9 @@ function routeLoopPath(st, route, fromCell, avoidCell){
     /* 앞 구간에서 넘어온 진입 방향을 그대로 넘긴다 — 정류장이 분기 칸에 있어도
        구간 경계에서 135° 되꺾임이 풀리지 않게 (부이 #3930 메모) */
     let leg = findPath(st, a, b, pen.size ? pen : null, 6, hard, dinCarry);
-    /* 막다른 종점에서는 되돌아서야 한다 — 그때만 제한을 푼다 */
-    if (!leg && dinCarry) leg = findPath(st, a, b, pen.size ? pen : null, 6, hard, null);
+    /* 막다른 종점(정류장 칸)에서는 되돌아서는 걸 허용하고, 일반 선로 끊김에선 유턴하지 않고 멈춘다 */
+    const aIsStop = !!(a && stopAt(st, a[0], a[1]));
+    if (!leg && dinCarry && aIsStop) leg = findPath(st, a, b, pen.size ? pen : null, 6, hard, null);
     if (!leg) return null;
     for (const c of leg.slice(1)){ path.push(c); used.add(key(c[0], c[1])); }
     if (leg.length >= 2){
