@@ -446,6 +446,12 @@
     const dx = Math.sin(th), dz = Math.cos(th);
     const fallback = { x: w.x - dx * WAGON_GAP, z: w.z - dz * WAGON_GAP, ang: th };
     const wp = trailPoint(tr.id, WAGON_GAP, fallback);
+    const wx = Math.floor(wp.x + GRID / 2), wz = Math.floor(wp.z + GRID / 2);
+    const wCell = cellAt(st, wx, wz);
+    if (!wCell || wCell.kind !== "track") {
+      // 자취가 잔디(선로 없는 칸) 위로 벗어나면 즉시 레일 방향으로 복구
+      return fallback;
+    }
     const ang = isFinite(wp.ang) ? wp.ang : th;
     return { x: wp.x, z: wp.z, ang };
   }
@@ -748,17 +754,31 @@
   }
   var ORTH2 = ["E", "W", "N", "S"];
   function connectedPorts(x, z, extra) {
-    const ports = new Set(extra || []);
+    const hereStop = stopAt(st, x, z);
+    const ports = new Set();
+    for (const ep of extra || []) {
+      if (hereStop && !hereStop.pair && hereStop.side === ep) continue;
+      ports.add(ep);
+    }
     for (const p of PORTS) {
+      if (hereStop && !hereStop.pair && hereStop.side === p) continue;
       const d = STEP8[p];
-      const n = cellAt(st, x + d[0], z + d[1]);
+      const nx = x + d[0], nz = z + d[1];
+      const n = cellAt(st, nx, nz);
       if (!n || n.kind !== "track") continue;
+      const nbStop = stopAt(st, nx, nz);
+      if (nbStop && !nbStop.pair && nbStop.side === OPP8[p]) continue;
       const np = piecePorts(n.piece, n.rot) || [];
       if (np.includes(OPP8[p])) ports.add(p);
     }
     return [...ports];
   }
   function choosePiece(x, z, extra) {
+    const hereStop = stopAt(st, x, z);
+    const curCell = cellAt(st, x, z);
+    if (hereStop && curCell && curCell.kind === "track" && (curCell.piece === "straight" || curCell.piece === "diag")) {
+      return { piece: curCell.piece, rot: curCell.rot };
+    }
     const ports = connectedPorts(x, z, extra);
     if (ports.length >= 3) {
       const j = findJunction(ports);
@@ -824,6 +844,8 @@
       const [x, z] = k.split(",").map(Number);
       const cur = st.cells[k];
       if (!cur || cur.kind !== "track") continue;
+      const hereStop = stopAt(st, x, z);
+      if (hereStop && (cur.piece === "straight" || cur.piece === "diag")) continue;
       const ports = piecePorts(cur.piece, cur.rot) || [];
       let linked = 0, only = null;
       for (const p of ports) {
@@ -933,7 +955,9 @@
       if (!n || n.kind !== "track") continue;
       const np = piecePorts(n.piece, n.rot) || [];
       const opp = { E: "W", W: "E", N: "S", S: "N", NE: "SW", SW: "NE", NW: "SE", SE: "NW" }[p];
-      if (np.includes(opp)) entries.push(opp);
+      const hereStop = stopAt(st, x, z);
+      if (hereStop && !hereStop.pair && hereStop.side === p) continue;
+      if (np.includes(opp)) entries.push(p);
     }
     if (entries.length >= 3) {
       const j = findJunction(entries);
