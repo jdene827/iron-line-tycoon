@@ -36185,6 +36185,56 @@ function isEmptySave(st){
     } catch (e) {
     }
   }
+  function repairLoadedSave() {
+    let fixed = 0;
+    const perp = {
+      N: ["E", "W"], S: ["E", "W"],
+      E: ["N", "S"], W: ["N", "S"],
+      NE: ["NW", "SE"], SW: ["NW", "SE"],
+      NW: ["NE", "SW"], SE: ["NE", "SW"]
+    };
+    for (const id of Object.keys(st.stops || {})) {
+      const sp = st.stops[id];
+      if (!sp || sp.pair) continue;
+      const c = cellAt(st, sp.x, sp.z);
+      if (!c || c.kind !== "track") continue;
+      if (c.piece !== "straight" && c.piece !== "diag") {
+        const pair = perp[sp.side] || ["E", "W"];
+        const want = pieceForPorts(pair[0], pair[1]);
+        if (want) {
+          c.piece = want.piece;
+          c.rot = want.rot;
+          fixed++;
+        }
+      }
+    }
+    settleTracks();
+    trainTrail.clear();
+    lastDirMap.clear();
+    lastPosMap.clear();
+    lastWagonYaw.clear();
+    lastLocoYaw.clear();
+    for (const tr of st.trains || []) {
+      const route = st.routes && st.routes[tr.routeId];
+      if (!route) continue;
+      const cur = cellAt(st, tr.x, tr.z);
+      if (!cur || cur.kind !== "track") {
+        tr.path = [];
+        tr.stalled = true;
+        continue;
+      }
+      const cameFrom = tr.hist && tr.hist[0] ? tr.hist[0].split(",").map(Number) : null;
+      const next = routeLoopPath(st, route, [tr.x, tr.z], cameFrom);
+      if (next && next.length) {
+        tr.path = next;
+        tr.stalled = false;
+      }
+    }
+    if (fixed > 0) {
+      save();
+      setTimeout(() => toast("\uAE30\uC874 \uC800\uC7A5\uC758 \uC5ED \uC120\uB85C " + fixed + "\uACF3\uC744 \uC790\uB3D9 \uC815\uB9AC\uD588\uC2B5\uB2C8\uB2E4"), 400);
+    }
+  }
   function loadSave() {
     try {
       const raw = localStorage.getItem(SAVE_KEY);
@@ -36205,6 +36255,7 @@ function isEmptySave(st){
         if (validateSave(obj)) {
           st = obj;
           st.paxTotal = st.paxTotal || 0;
+          repairLoadedSave();
           return true;
         }
       }
